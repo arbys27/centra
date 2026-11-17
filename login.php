@@ -34,6 +34,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 <title>Sign in | CENTRA - 14th Central Student Council</title>
 <link rel="stylesheet" href="assets/css/style.css">
 <link rel="stylesheet" href="assets/css/notifications.css">
+<link rel="icon" type="image/x-icon" href="<?php echo $base; ?>assets/img/favicon.ico?v=2">
+<link rel="icon" type="image/png" sizes="32x32" href="<?php echo $base; ?>assets/img/favicon-32x32.png?v=2">
+<link rel="icon" type="image/png" sizes="16x16" href="<?php echo $base; ?>assets/img/favicon-16x16.png?v=2">
+<link rel="apple-touch-icon" href="<?php echo $base; ?>assets/img/apple-touch-icon.png?v=2">
 <style>
 	:root{
 		--ink:#111;
@@ -119,7 +123,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
   <aside class="auth-brand" aria-hidden="false">
     <a class="auth-home" href="index.php">&#8592; Back to home</a>
     <div class="auth-brand-main">
-      <img class="auth-seal" src="assets/img/629336028_1332709998878542_5484852480615400786_n.jpg" alt="14th Central Student Council seal">
+      <img class="auth-seal" src="assets/img/csc-logo-300.png" alt="14th Central Student Council seal">
       <h2 class="auth-wordmark">CENTRA</h2>
       <p class="auth-tagline">One calm, connected workspace for the everyday work of the council.</p>
     </div>
@@ -129,7 +133,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
   <section class="auth-panel">
     <div class="auth-card">
       <div class="auth-mobile-brand">
-        <img src="assets/img/629336028_1332709998878542_5484852480615400786_n.jpg" alt="14th Central Student Council seal">
+        <img src="assets/img/csc-logo-300.png" alt="14th Central Student Council seal">
         <strong>CENTRA</strong>
       </div>
       <div class="auth-eyebrow">Officer access</div>

@@ -49,15 +49,20 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
 
     if ($action === 'save_limits') {
         $max_units = filter_var($_POST['max_borrow_units'] ?? null, FILTER_VALIDATE_INT);
+        $return_deadline = $_POST['return_deadline_time'] ?? '';
         if ($max_units === false || $max_units === null || $max_units < 1 || $max_units > 100) {
             $respond(false, 'The borrowing unit limit must be between 1 and 100.', 422);
+        }
+        if (!is_string($return_deadline) || !preg_match('/^(?:[01]\d|2[0-3]):[0-5]\d$/', $return_deadline)) {
+            $respond(false, 'Choose a valid office closing time in HH:MM format.', 422);
         }
         $setting_update = $pdo->prepare(
             'INSERT INTO app_settings (setting_key, setting_value) VALUES (?, ?)
              ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)'
         );
         $setting_update->execute(['MAX_ACTIVE_BORROWS', (string)$max_units]);
-        $respond(true, 'Borrowing unit limit updated.');
+        $setting_update->execute(['RETURN_DEADLINE_TIME', $return_deadline]);
+        $respond(true, 'Borrowing settings updated.');
     }
 
     $upload_image = static function (string $field_name, bool $required): ?string {
@@ -115,12 +120,10 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
         $item_name = trim((string)($_POST['item_name'] ?? ''));
         $category_id = filter_var($_POST['category_id'] ?? null, FILTER_VALIDATE_INT);
         $total_qty = filter_var($_POST['total_qty'] ?? null, FILTER_VALIDATE_INT);
-        $borrow_days = filter_var($_POST['borrow_days'] ?? null, FILTER_VALIDATE_INT);
         $description = trim((string)($_POST['description'] ?? ''));
         if ($item_name === '' || mb_strlen($item_name) > 150 || $category_id === false || $category_id === null || $category_id < 1 ||
-            $total_qty === false || $total_qty === null || $total_qty < 0 || $borrow_days === false ||
-            !in_array($borrow_days, [2, 3], true) || mb_strlen($description) > 2000) {
-            throw new InvalidArgumentException('Enter a valid item name, category, quantity, borrow period, and description.');
+            $total_qty === false || $total_qty === null || $total_qty < 0 || mb_strlen($description) > 2000) {
+            throw new InvalidArgumentException('Enter a valid item name, category, quantity, and description.');
         }
         $category_check = $pdo->prepare('SELECT COUNT(*) FROM item_categories WHERE id = ?');
         $category_check->execute([$category_id]);
@@ -132,10 +135,10 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
             $image_path = $upload_image('image_file', true);
             $insert = $pdo->prepare(
                 'INSERT INTO iskolend_items
-                    (item_name, category_id, image_path, description, total_qty, available_qty, borrow_days)
-                 VALUES (?, ?, ?, ?, ?, ?, ?)'
+                    (item_name, category_id, image_path, description, total_qty, available_qty)
+                 VALUES (?, ?, ?, ?, ?, ?)'
             );
-            $insert->execute([$item_name, $category_id, $image_path, $description, $total_qty, $total_qty, $borrow_days]);
+            $insert->execute([$item_name, $category_id, $image_path, $description, $total_qty, $total_qty]);
             $respond(true, 'Inventory item added.');
         }
 
@@ -162,19 +165,18 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
             if ($new_image_path === null) {
                 $update = $pdo->prepare(
                     'UPDATE iskolend_items
-                     SET item_name = ?, category_id = ?, description = ?, borrow_days = ?,
-                         total_qty = ?, available_qty = ?
+                     SET item_name = ?, category_id = ?, description = ?, total_qty = ?, available_qty = ?
                      WHERE id = ?'
                 );
-                $update->execute([$item_name, $category_id, $description, $borrow_days, $total_qty, $available_qty, $item_id]);
+                $update->execute([$item_name, $category_id, $description, $total_qty, $available_qty, $item_id]);
             } else {
                 $update = $pdo->prepare(
                     'UPDATE iskolend_items
-                     SET item_name = ?, category_id = ?, image_path = ?, description = ?, borrow_days = ?,
+                     SET item_name = ?, category_id = ?, image_path = ?, description = ?,
                          total_qty = ?, available_qty = ?
                      WHERE id = ?'
                 );
-                $update->execute([$item_name, $category_id, $new_image_path, $description, $borrow_days, $total_qty, $available_qty, $item_id]);
+                $update->execute([$item_name, $category_id, $new_image_path, $description, $total_qty, $available_qty, $item_id]);
             }
             $pdo->commit();
             $respond(true, 'Inventory item updated.');
@@ -219,12 +221,13 @@ if (empty($_SESSION['iskolend_csrf_token'])) {
 $csrf_token = $_SESSION['iskolend_csrf_token'];
 $items = $pdo->query(
     'SELECT i.id, i.item_name, i.category_id, i.image_path, i.description,
-            i.total_qty, i.available_qty, i.borrow_days, c.category_name
+            i.total_qty, i.available_qty, c.category_name
      FROM iskolend_items i LEFT JOIN item_categories c ON c.id = i.category_id
      ORDER BY c.category_name, i.item_name'
 )->fetchAll();
 $categories = $pdo->query('SELECT id, category_name FROM item_categories ORDER BY category_name')->fetchAll();
 $max_borrow_units = get_iskolend_unit_limit($pdo);
+$return_deadline_time = get_iskolend_return_deadline($pdo);
 
 /* Summary numbers for the stats strip */
 $low_stock_threshold = 1;
@@ -254,6 +257,7 @@ include '../../includes/header.php';
       <div><h2>ISKOLEND Inventory</h2><p class="text-secondary mb-0">Browse available CSC lending items by category.</p></div>
       <div class="inventory-heading-actions">
         
+        <button type="button" class="btn btn-outline" data-bs-toggle="modal" data-bs-target="#borrowLimitsModal">Borrowing settings</button>
         <button type="button" class="btn btn-outline" id="exportInventoryPdf">Export PDF</button>
         <button type="button" class="btn" data-bs-toggle="modal" data-bs-target="#addItemModal">+ Add Item</button>
       </div>
@@ -302,7 +306,7 @@ include '../../includes/header.php';
             <div class="progress inventory-stock-progress" role="progressbar" aria-label="Available stock" aria-valuenow="<?php echo $stock_percent; ?>" aria-valuemin="0" aria-valuemax="100">
               <div class="progress-bar bg-secondary" style="width: <?php echo $stock_percent; ?>%"></div>
             </div>
-            <div class="inventory-borrow-period">Borrow period: <strong><?php echo (int)$item['borrow_days']; ?> days</strong></div>
+            <div class="inventory-borrow-period">Return same day</div>
             <div class="inventory-item-actions">
               <button class="btn btn-outline btn-sm inventory-edit-button" type="button" data-item-id="<?php echo (int)$item['id']; ?>">Edit</button>
               <button class="btn btn-sm inventory-restock-button" type="button" data-item-id="<?php echo (int)$item['id']; ?>" data-item-name="<?php echo htmlspecialchars($item['item_name'], ENT_QUOTES, 'UTF-8'); ?>">Restock</button>
@@ -321,13 +325,16 @@ include '../../includes/header.php';
   <div class="modal-dialog modal-dialog-centered">
     <div class="modal-content">
       <form id="borrowLimitsForm" method="post">
-        <div class="modal-header"><h2 class="modal-title fs-5" id="borrowLimitsTitle">Borrowing Limits</h2><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
+        <div class="modal-header"><h2 class="modal-title fs-5" id="borrowLimitsTitle">Borrowing Settings</h2><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
         <div class="modal-body">
           <input type="hidden" name="action" value="save_limits"><input type="hidden" name="csrf_token" value="<?php echo htmlspecialchars($csrf_token, ENT_QUOTES, 'UTF-8'); ?>">
           <div class="inventory-modal-error alert alert-error d-none" role="alert"></div>
           <label for="maxBorrowUnits" class="form-label">Maximum outstanding item units per student</label>
           <input id="maxBorrowUnits" name="max_borrow_units" class="form-control" type="number" min="1" max="100" value="<?php echo $max_borrow_units; ?>" required>
-          <p class="small text-secondary mt-2 mb-0">This allowance applies across all active borrowings and is enforced on the server.</p>
+          <p class="small text-secondary mt-2">This allowance applies across all active borrowings and is enforced on the server.</p>
+          <label for="returnDeadlineTime" class="form-label">Office closing time / return deadline</label>
+          <input id="returnDeadlineTime" name="return_deadline_time" class="form-control" type="time" value="<?php echo htmlspecialchars($return_deadline_time, ENT_QUOTES, 'UTF-8'); ?>" required>
+          <p class="small text-secondary mt-2 mb-0">Every new borrowing is due today. Borrowing closes after this time.</p>
         </div>
         <div class="modal-footer"><button type="button" class="btn btn-outline" data-bs-dismiss="modal">Cancel</button><button type="submit" class="btn inventory-submit"><span class="spinner-border spinner-border-sm me-2 d-none"></span>Save Limits</button></div>
       </form>
@@ -348,7 +355,6 @@ include '../../includes/header.php';
             <div class="col-md-5"><label for="addCategory" class="form-label">Category</label><div class="input-group"><select id="addCategory" name="category_id" class="form-select" required><?php foreach ($categories as $category): ?><option value="<?php echo (int)$category['id']; ?>"><?php echo htmlspecialchars($category['category_name'], ENT_QUOTES, 'UTF-8'); ?></option><?php endforeach; ?></select><button class="btn btn-outline" type="button" id="showNewCategory">Add new</button></div></div>
             <div class="col-12 d-none" id="newCategoryRow"><label for="newCategoryName" class="form-label">New category</label><div class="input-group"><input id="newCategoryName" class="form-control" maxlength="100"><button class="btn btn-outline" type="button" id="saveNewCategory">Save category</button></div></div>
             <div class="col-md-4"><label for="addTotalQty" class="form-label">Total quantity</label><input id="addTotalQty" name="total_qty" class="form-control" type="number" min="0" max="100000" value="1" required></div>
-            <div class="col-md-4"><label for="addBorrowDays" class="form-label">Borrow days</label><select id="addBorrowDays" name="borrow_days" class="form-select" required><option value="2">2 days</option><option value="3" selected>3 days</option></select></div>
             <div class="col-md-4"><label for="addImage" class="form-label">Image upload <span class="text-danger">Required</span></label><input id="addImage" name="image_file" class="form-control inventory-image-input" type="file" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" required></div>
             <div class="col-12"><label for="addDescription" class="form-label">Description (optional)</label><textarea id="addDescription" name="description" class="form-control" rows="2" maxlength="2000"></textarea></div>
             <div class="col-12"><div class="inventory-image-preview-wrap"><img class="inventory-image-preview d-none" id="addImagePreview" alt="Selected item image preview"><div id="addImagePlaceholder" class="inventory-preview-placeholder">Image preview appears here</div></div></div>
@@ -372,7 +378,6 @@ include '../../includes/header.php';
             <div class="col-md-7"><label for="editItemName" class="form-label">Item name</label><input id="editItemName" name="item_name" class="form-control" maxlength="150" required></div>
             <div class="col-md-5"><label for="editCategory" class="form-label">Category</label><select id="editCategory" name="category_id" class="form-select" required><?php foreach ($categories as $category): ?><option value="<?php echo (int)$category['id']; ?>"><?php echo htmlspecialchars($category['category_name'], ENT_QUOTES, 'UTF-8'); ?></option><?php endforeach; ?></select></div>
             <div class="col-md-4"><label for="editTotalQty" class="form-label">Total quantity</label><input id="editTotalQty" name="total_qty" class="form-control" type="number" min="0" max="100000" required></div>
-            <div class="col-md-4"><label for="editBorrowDays" class="form-label">Borrow days</label><select id="editBorrowDays" name="borrow_days" class="form-select" required><option value="2">2 days</option><option value="3">3 days</option></select></div>
             <div class="col-md-4"><label for="editImage" class="form-label">Replace image (optional)</label><input id="editImage" name="image_file" class="form-control inventory-image-input" type="file" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"></div>
             <div class="col-12"><label for="editDescription" class="form-label">Description (optional)</label><textarea id="editDescription" name="description" class="form-control" rows="2" maxlength="2000"></textarea></div>
             <div class="col-12"><div class="inventory-image-preview-wrap"><img class="inventory-image-preview" id="editImagePreview" alt="Current item image preview"><div class="inventory-preview-placeholder d-none" id="editImagePlaceholder">No image uploaded</div></div></div>
@@ -510,7 +515,7 @@ document.addEventListener('DOMContentLoaded', function () {
       var action = form.elements.action.value;
       var title = action === 'add_item' ? 'Item added' :
         (action === 'edit_item' ? 'Item updated' :
-          (action === 'restock_item' ? 'Stock updated' : 'Borrowing limits updated'));
+          (action === 'restock_item' ? 'Stock updated' : 'Borrowing settings updated'));
       window.notify.success(title, payload.message);
       window.setTimeout(function () { window.location.reload(); }, 2300);
     }).catch(function (error) {
@@ -590,7 +595,6 @@ document.addEventListener('DOMContentLoaded', function () {
       document.getElementById('editItemName').value = item.item_name;
       document.getElementById('editCategory').value = String(item.category_id || '');
       document.getElementById('editTotalQty').value = item.total_qty;
-      document.getElementById('editBorrowDays').value = String(item.borrow_days);
       document.getElementById('editDescription').value = item.description || '';
       editImage.value = '';
       var image = document.getElementById('editImagePreview');
@@ -620,7 +624,7 @@ document.addEventListener('DOMContentLoaded', function () {
       var searchText = [item.item_name, item.category_name, item.description].join(' ').toLocaleLowerCase();
       return categoryMatch && (!query || searchText.includes(query));
     }).map(function (item) {
-      return [item.item_name, item.category_name || 'Uncategorized', item.available_qty + ' / ' + item.total_qty, item.borrow_days + ' days', item.description || ''];
+      return [item.item_name, item.category_name || 'Uncategorized', item.available_qty + ' / ' + item.total_qty, 'Return same day', item.description || ''];
     });
     if (!rows.length) {
       window.notify.info('No items to export', 'There are no matching inventory items.');
@@ -632,10 +636,17 @@ document.addEventListener('DOMContentLoaded', function () {
         subtitle: 'Category: ' + (activeCategory === 'all' ? 'All items' : (categories.find(function (category) {
           return String(category.id) === activeCategory;
         }) || {}).category_name) + ' · Search: ' + (searchField.value.trim() || 'None'),
-        columns: ['Item', 'Category', 'Available / Total', 'Borrow Period', 'Description'],
+        columns: ['Item', 'Category', 'Available / Total', 'Return deadline', 'Description'],
         rows: rows,
         filename: 'iskolend-inventory.pdf',
-        orientation: 'portrait'
+        orientation: 'portrait',
+        columnStyles: {
+          0: { cellWidth: 30 },
+          1: { cellWidth: 25 },
+          2: { cellWidth: 24 },
+          3: { cellWidth: 28 },
+          4: { cellWidth: 80 }
+        }
       });
     }).catch(function (error) { window.notify.error('PDF export failed', error.message || 'Unable to prepare the PDF.'); });
   });

@@ -159,6 +159,10 @@ $transactions_query->bind_param(
 );
 $transactions_query->execute();
 $glance_transactions = (int)$transactions_query->get_result()->fetch_assoc()['total'];
+$overdue_expression = iskolend_overdue_sql('b');
+$overdue_count_query = $conn->prepare("SELECT COUNT(*) AS total FROM iskolend_borrow b WHERE {$overdue_expression}");
+$overdue_count_query->execute();
+$glance_overdue_items = (int)$overdue_count_query->get_result()->fetch_assoc()['total'];
 
 $officers_query = $conn->prepare(
     'SELECT COUNT(DISTINCT officer_id) AS total
@@ -546,7 +550,7 @@ include 'includes/header.php';
 
   <div class="glance" aria-label="At a glance">
     <div class="chip"><b><?php echo number_format($glance_transactions); ?></b><span>Transactions today</span></div>
-    <div class="chip"><b><?php echo number_format($glance_officers); ?></b><span>Officers on duty today</span></div>
+      <div class="chip"><b><?php echo number_format($glance_officers); ?></b><span>Officers on duty today</span></div>
   </div>
 
   <section class="service-shortcuts" aria-labelledby="shortcutHeading">

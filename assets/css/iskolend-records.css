@@ -115,6 +115,26 @@
   color: #795613;
 }
 
+.iskolend-record-return {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--records-ink);
+  border-radius: 8px;
+  background: var(--records-ink);
+  color: #fff;
+  font-size: .78rem;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.iskolend-record-return:hover {
+  background: #333;
+  color: #fff;
+}
+
 .iskolend-record-pagination {
   display: flex;
   align-items: center;

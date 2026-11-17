@@ -12,6 +12,10 @@ if (isset($_SESSION['user_id'])) {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="description" content="CENTRA is the office management system of the 14th Central Student Council, PUP Binan Campus.">
 <title>CENTRA | 14th Central Student Council</title>
+<link rel="icon" type="image/x-icon" href="assets/img/favicon.ico?v=2">
+<link rel="icon" type="image/png" sizes="32x32" href="assets/img/favicon-32x32.png?v=2">
+<link rel="icon" type="image/png" sizes="16x16" href="assets/img/favicon-16x16.png?v=2">
+<link rel="apple-touch-icon" href="assets/img/apple-touch-icon.png?v=2">
 <link href="assets/vendor/bootstrap/bootstrap.min.css" rel="stylesheet">
 <style>
 	:root{
@@ -143,7 +147,7 @@ if (isset($_SESSION['user_id'])) {
 	<div class="container">
 		<nav class="nav-shell" aria-label="Main navigation">
 			<a class="brand" href="index.php">
-				<img class="brand-mark" src="assets/img/629336028_1332709998878542_5484852480615400786_n.jpg" alt="Council seal">
+				<img class="brand-mark" src="assets/img/csc-logo-300.png" alt="Council seal">
 				<span class="brand-text"><strong>CENTRA</strong><small>14th Central Student Council &middot; PUP Biñan</small></span>
 			</a>
 			<button class="nav-toggle" id="navToggle" type="button" aria-label="Toggle navigation" aria-expanded="false" aria-controls="navLinks"><span></span></button>
@@ -177,7 +181,7 @@ if (isset($_SESSION['user_id'])) {
 				</div>
 				<div class="col-lg-5">
 					<div class="seal-stage" aria-label="Central Student Council seal">
-						<img class="hero-seal" src="assets/img/629336028_1332709998878542_5484852480615400786_n.jpg" alt="14th Central Student Council, PUP Biñan Campus">
+						<img class="hero-seal" src="assets/img/csc-logo-300.png" alt="14th Central Student Council, PUP Biñan Campus">
 						<div class="float-card a" aria-hidden="true"><i></i><div>Scan &amp; verify<small>Student ID check</small></div></div>
 						<div class="float-card b" aria-hidden="true"><i></i><div>Logged<small>Every request, tracked</small></div></div>
 					</div>

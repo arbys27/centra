@@ -24,7 +24,8 @@
       line.textContent = field[0] + ': ' + (field[1] || '—');
       card.appendChild(line);
     });
-    if (Number.isInteger(Number(student.limit)) && Number.isInteger(Number(student.borrowed_units))) {
+    var activeBorrowings = Array.isArray(student.active_borrowings) ? student.active_borrowings : [];
+    if (Number(student.limit) > 1 && Number.isInteger(Number(student.borrowed_units))) {
       var allowance = document.createElement('div');
       allowance.className = 'student-borrow-allowance';
       var allowanceText = document.createElement('strong');
@@ -44,16 +45,24 @@
       allowance.appendChild(segments);
       card.appendChild(allowance);
 
-      var activeBorrowings = Array.isArray(student.active_borrowings) ? student.active_borrowings : [];
-      var holdings = document.createElement('div');
-      holdings.className = 'student-borrow-holdings';
-      holdings.textContent = activeBorrowings.length
-        ? 'Currently held: ' + activeBorrowings.map(function (borrowing) {
-          return borrowing.item_name + ' × ' + borrowing.quantity;
-        }).join(', ')
-        : 'Currently held: None';
-      card.appendChild(holdings);
     }
+    var holdings = document.createElement('div');
+    holdings.className = 'student-borrow-holdings';
+    holdings.textContent = activeBorrowings.length
+      ? 'Currently held: ' + activeBorrowings.map(function (borrowing) {
+        return borrowing.item_name + ' × ' + borrowing.quantity;
+      }).join(', ')
+      : 'Currently held: None';
+    card.appendChild(holdings);
+    activeBorrowings.filter(function (borrowing) { return borrowing.overdue; }).forEach(function (borrowing) {
+      var overdue = document.createElement('div');
+      overdue.className = 'student-borrow-overdue';
+      var badge = document.createElement('span');
+      badge.className = 'badge bg-danger';
+      badge.textContent = 'Overdue';
+      overdue.append(badge, document.createTextNode(' ' + borrowing.item_name));
+      card.appendChild(overdue);
+    });
     container.appendChild(card);
     requestAnimationFrame(function () { card.classList.add('show'); });
   }

@@ -5,6 +5,17 @@ require_once '../../includes/db.php';
 
 $pdo = get_pdo_connection();
 $action = $_GET['action'] ?? '';
+if ($action === 'availability' && ($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'GET') {
+    header('Content-Type: application/json; charset=utf-8');
+    $deadline = get_iskolend_return_deadline($pdo);
+    $now = new DateTimeImmutable('now', new DateTimeZone('Asia/Manila'));
+    echo json_encode([
+        'deadline' => $deadline,
+        'server_now' => $now->format(DateTimeInterface::ATOM),
+        'closed' => $now->format('H:i:s') > $deadline . ':00',
+    ]);
+    exit;
+}
 if ($action === 'catalog' && ($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'GET') {
     header('Content-Type: application/json; charset=utf-8');
     $raw_student_no = $_GET['student_no'] ?? '';
@@ -28,7 +39,7 @@ if ($action === 'catalog' && ($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'GET') {
     }
     $categories = $pdo->query('SELECT id, category_name FROM item_categories ORDER BY category_name')->fetchAll();
     $items = $pdo->query(
-        'SELECT i.id, i.item_name, i.total_qty, i.available_qty, i.borrow_days,
+        'SELECT i.id, i.item_name, i.total_qty, i.available_qty,
                 i.image_path, i.category_id, c.category_name
          FROM iskolend_items i
          LEFT JOIN item_categories c ON c.id = i.category_id
@@ -37,6 +48,8 @@ if ($action === 'catalog' && ($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'GET') {
     $active_borrowings = get_active_iskolend_borrowings($pdo, $student_no);
     $borrowed_units = get_iskolend_borrowed_units($active_borrowings);
     $limit = get_iskolend_unit_limit($pdo);
+    $deadline = get_iskolend_return_deadline($pdo);
+    $now = new DateTimeImmutable('now', new DateTimeZone('Asia/Manila'));
     echo json_encode([
         'categories' => $categories,
         'items' => $items,
@@ -44,6 +57,9 @@ if ($action === 'catalog' && ($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'GET') {
         'borrowed_units' => $borrowed_units,
         'limit' => $limit,
         'remaining' => max(0, $limit - $borrowed_units),
+        'return_deadline_time' => $deadline,
+        'server_now' => $now->format(DateTimeInterface::ATOM),
+        'closed_for_today' => $now->format('H:i:s') > $deadline . ':00',
     ], JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
     exit;
 }
@@ -58,6 +74,9 @@ if (empty($_SESSION['iskolend_csrf_token'])) {
     $_SESSION['iskolend_csrf_token'] = bin2hex(random_bytes(32));
 }
 $csrf_token = $_SESSION['iskolend_csrf_token'];
+$return_deadline_time = get_iskolend_return_deadline(get_pdo_connection());
+$borrow_page_now = new DateTimeImmutable('now', new DateTimeZone('Asia/Manila'));
+$borrow_page_closed = $borrow_page_now->format('H:i:s') > $return_deadline_time . ':00';
 include '../../includes/header.php';
 ?>
 <style>
@@ -276,6 +295,9 @@ include '../../includes/header.php';
         <div id="studentInfo" aria-live="polite"></div>
         <div class="alert alert-info" id="borrowScanNote">Waiting for a student ID scan.</div>
         <div class="alert alert-error d-none" id="activeLimitNote" role="alert"></div>
+        <div class="alert alert-error<?php echo $borrow_page_closed ? '' : ' d-none'; ?>" id="borrowClosedNote" role="alert">
+          Borrowing is closed for today. The office closes at <?php echo htmlspecialchars(date('g:i A', strtotime($return_deadline_time)), ENT_QUOTES, 'UTF-8'); ?>.
+        </div>
       </section>
 
       <section class="iskolend-picker-panel" aria-labelledby="iskolendPickerTitle">
@@ -287,7 +309,7 @@ include '../../includes/header.php';
           <input type="hidden" name="csrf_token" value="<?php echo htmlspecialchars($csrf_token, ENT_QUOTES, 'UTF-8'); ?>">
           <div class="iskolend-picker-tools">
             <div id="categoryTabs" class="iskolend-category-tabs" role="tablist" aria-label="Item categories"></div>
-            <div>
+            <div id="borrowQuantityControl">
               <label for="itemSearch" class="form-label">Search items</label>
               <input type="search" class="form-control" id="itemSearch" placeholder="Search inventory">
             </div>
@@ -325,6 +347,10 @@ document.addEventListener('DOMContentLoaded', function () {
   var borrowedUnits = 0;
   var remainingUnits = 0;
   var canBorrow = false;
+  var borrowClosed = <?php echo $borrow_page_closed ? 'true' : 'false'; ?>;
+  var returnDeadline = <?php echo json_encode($return_deadline_time); ?>;
+  var serverTime = <?php echo json_encode($borrow_page_now->format(DateTimeInterface::ATOM)); ?>;
+  var serverTimeAnchor = Date.now();
   var submitting = false;
   var currentStudentNo = '';
   var currentStudent = null;
@@ -333,6 +359,12 @@ document.addEventListener('DOMContentLoaded', function () {
 
   function escapeText(value) {
     return String(value === null || value === undefined ? '' : value);
+  }
+
+  function formatDeadlineTime(value) {
+    var parts = String(value).split(':');
+    var hour = Number(parts[0]);
+    return (hour % 12 || 12) + ':' + parts[1] + ' ' + (hour >= 12 ? 'PM' : 'AM');
   }
 
   function imageSource(path) {
@@ -347,8 +379,35 @@ document.addEventListener('DOMContentLoaded', function () {
     var quantity = document.getElementById('borrowQuantity');
     var value = quantity.valueAsNumber;
     var cap = selectedItem ? Math.min(Number(selectedItem.available_qty), remainingUnits) : 0;
-    submitButton.disabled = submitting || !canBorrow || !selectedItem || !Number.isInteger(value) ||
+    submitButton.disabled = submitting || borrowClosed || !canBorrow || !selectedItem || !Number.isInteger(value) ||
       value < 1 || value > cap || !quantity.validity.valid;
+  }
+
+  function updateBorrowingWindow() {
+    var serverDate = new Date(new Date(serverTime).getTime() + (Date.now() - serverTimeAnchor));
+    var manilaTime = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Manila', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'
+    }).format(serverDate);
+    borrowClosed = manilaTime > returnDeadline + ':00';
+    var note = document.getElementById('borrowClosedNote');
+    note.classList.toggle('d-none', !borrowClosed);
+    note.textContent = 'Borrowing is closed for today. The office closes at ' + formatDeadlineTime(returnDeadline) + '.';
+    if (catalog.items.length) drawItems();
+    updateSubmitState();
+  }
+
+  function refreshBorrowingAvailability() {
+    fetch('borrow.php?action=availability').then(function (response) {
+      return response.json().then(function (payload) {
+        if (!response.ok) throw new Error(payload.error || 'Could not refresh borrowing availability.');
+        serverTime = payload.server_now;
+        serverTimeAnchor = Date.now();
+        returnDeadline = payload.deadline;
+        updateBorrowingWindow();
+      });
+    }).catch(function (error) {
+      console.error('Could not refresh the ISKOLEND borrowing window:', error);
+    });
   }
 
   function drawCategories() {
@@ -381,14 +440,14 @@ document.addEventListener('DOMContentLoaded', function () {
     });
     grid.replaceChildren();
     document.getElementById('itemGridMessage').textContent = items.length
-      ? 'You can borrow up to ' + remainingUnits + ' more item(s).'
+      ? (borrowLimit > 1 ? 'You can borrow up to ' + remainingUnits + ' more item(s).' : 'Borrow one item and return it to borrow again.')
       : 'No items match this category or search.';
     items.forEach(function (item) {
       var button = document.createElement('button');
       button.type = 'button';
       button.className = 'iskolend-item-card' + (Number(item.available_qty) < 1 ? ' is-out-of-stock' : '') +
         (selectedItem && Number(selectedItem.id) === Number(item.id) ? ' selected' : '');
-      button.disabled = Number(item.available_qty) < 1 || !canBorrow;
+      button.disabled = Number(item.available_qty) < 1 || !canBorrow || borrowClosed;
       button.setAttribute('aria-pressed', String(selectedItem && Number(selectedItem.id) === Number(item.id)));
       var image = document.createElement('img');
       image.src = imageSource(item.image_path);
@@ -419,11 +478,9 @@ document.addEventListener('DOMContentLoaded', function () {
     quantity.step = '1';
     quantity.value = cap > 0 ? '1' : '';
     quantity.disabled = cap < 1;
-    var dueDate = new Date();
-    dueDate.setDate(dueDate.getDate() + Number(item.borrow_days || 7));
-    document.getElementById('borrowDueDate').textContent = dueDate.toLocaleDateString(undefined, {
-      year: 'numeric', month: 'short', day: 'numeric'
-    }) + ' (' + Number(item.borrow_days || 7) + ' days)';
+    document.getElementById('borrowQuantityControl').classList.toggle('d-none', remainingUnits <= 1);
+    quantity.value = cap > 0 ? '1' : '';
+    document.getElementById('borrowDueDate').textContent = 'Return today by ' + formatDeadlineTime(returnDeadline);
     drawItems();
     updateSubmitState();
   }
@@ -447,6 +504,11 @@ document.addEventListener('DOMContentLoaded', function () {
           return;
         }
         catalog = payload;
+        serverTime = payload.server_now;
+        serverTimeAnchor = Date.now();
+        returnDeadline = payload.return_deadline_time;
+        borrowClosed = Boolean(payload.closed_for_today);
+        updateBorrowingWindow();
         currentStudentNo = studentNo;
         borrowLimit = Number(payload.limit);
         borrowedUnits = Number(payload.borrowed_units);
@@ -456,7 +518,7 @@ document.addEventListener('DOMContentLoaded', function () {
             !Number.isInteger(remainingUnits) || remainingUnits < 0) {
           throw new Error('The student borrowing allowance could not be loaded.');
         }
-        canBorrow = remainingUnits > 0;
+        canBorrow = remainingUnits > 0 && !borrowClosed;
         if (currentStudent) {
           showStudentCard(Object.assign({}, currentStudent, {
             active_borrowings: payload.active_borrowings,
@@ -470,13 +532,39 @@ document.addEventListener('DOMContentLoaded', function () {
         var limitNote = document.getElementById('activeLimitNote');
         limitNote.classList.toggle('d-none', remainingUnits > 0);
         if (!canBorrow) {
-          limitNote.textContent = 'Limit reached (' + borrowedUnits + ' of ' + borrowLimit +
-            '). Return an item before borrowing again.';
+          var held = (payload.active_borrowings || [])[0];
+          if (held) {
+            var borrowedDate = new Date(String(held.date_borrowed).replace(' ', 'T') + '+08:00');
+            var borrowedLabel = borrowedDate.toLocaleDateString(undefined, {
+              timeZone: 'Asia/Manila', month: 'short', day: 'numeric'
+            });
+            var dueDateLabel = held.due_date ? String(held.due_date).slice(0, 10) : '';
+            var todayLabel = String(serverTime).slice(0, 10);
+            var deadlineLabel = formatDeadlineTime(returnDeadline);
+            var dueLabel = dueDateLabel === todayLabel
+              ? 'today ' + deadlineLabel
+              : (held.due_date ? new Date(held.due_date + 'T00:00:00+08:00').toLocaleDateString(undefined, {
+                timeZone: 'Asia/Manila', month: 'short', day: 'numeric'
+              }) + ' ' + deadlineLabel : 'today');
+            var lateness = held.overdue
+              ? (Number(held.days_late) === 0
+                ? 'overdue since ' + deadlineLabel + ' today'
+                : 'overdue since ' + new Date(held.due_date + 'T00:00:00+08:00').toLocaleDateString(undefined, {
+                  timeZone: 'Asia/Manila', month: 'short', day: 'numeric'
+                }))
+              : 'borrowed ' + borrowedLabel + ', due ' + dueLabel;
+            limitNote.textContent = currentStudent.full_name + ' still has ' + held.item_name +
+              ' (' + lateness + '). Return it before borrowing again.';
+          } else {
+            limitNote.textContent = 'Limit reached (' + borrowedUnits + ' of ' + borrowLimit +
+              '). Return an item before borrowing again.';
+          }
         }
         selectedItem = null;
         document.getElementById('borrowItemId').value = '';
         document.getElementById('borrowQuantity').value = '';
         document.getElementById('borrowQuantity').disabled = true;
+        document.getElementById('borrowQuantityControl').classList.toggle('d-none', remainingUnits <= 1);
         document.getElementById('borrowQuantity').removeAttribute('max');
         document.getElementById('borrowDueDate').textContent = 'Select an item';
         currentCategory = 'all';
@@ -536,7 +624,7 @@ document.addEventListener('DOMContentLoaded', function () {
   document.getElementById('borrowQuantity').addEventListener('change', updateSubmitState);
   form.addEventListener('submit', function (event) {
     event.preventDefault();
-    if (submitting || !canBorrow || !selectedItem || !form.reportValidity()) return;
+    if (submitting || borrowClosed || !canBorrow || !selectedItem || !form.reportValidity()) return;
     submitting = true;
     submitButton.disabled = true;
     submitButton.querySelector('.spinner-border').classList.remove('d-none');
@@ -552,8 +640,8 @@ document.addEventListener('DOMContentLoaded', function () {
       });
     }).then(function (payload) {
       window.notify.success('Borrow recorded', payload.student_name + ' · ' + payload.item_name +
-        ' × ' + payload.quantity + ' · now ' + payload.borrowed_units + ' of ' + payload.limit +
-        ' items out', { focusTarget: document.getElementById('studentScan') });
+        ' · return today by ' + formatDeadlineTime(payload.return_deadline_time),
+        { focusTarget: document.getElementById('studentScan') });
       form.reset();
       document.getElementById('borrowItemId').value = '';
       selectedItem = null;
@@ -568,6 +656,7 @@ document.addEventListener('DOMContentLoaded', function () {
       submitButton.querySelector('.button-label').textContent = 'Confirm Borrow';
       updateSubmitState();
     });
+    window.setInterval(refreshBorrowingAvailability, 15000);
   });
 });
 </script>

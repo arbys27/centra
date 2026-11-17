@@ -83,7 +83,7 @@ if ($request_method === 'POST') {
             $program === '' || mb_strlen($program) > 100 ||
             !in_array($year_level, ['1', '2', '3', '4', '5'], true) ||
             $section === '' || mb_strlen($section) > 20 ||
-            $contact_number === '' || mb_strlen($contact_number) > 30) {
+            mb_strlen($contact_number) > 30) {
             students_json_response(['error' => 'Check the required fields and their maximum lengths.'], 422);
         }
 
@@ -242,6 +242,15 @@ include '../../includes/header.php';
   .st-stat-dot.bad { background: var(--st-red); }
   .st-stat-value { margin-top: 4px; font-size: 1.6rem; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; }
 
+  .student-list-switch { display: flex; gap: 8px; margin-bottom: 14px; }
+  .student-list-switch button {
+    padding: 8px 14px; border: 1px solid var(--st-line); border-radius: 10px;
+    background: var(--st-surface); color: var(--st-text); font: inherit; font-size: .88rem; font-weight: 600;
+    cursor: pointer;
+  }
+  .student-list-switch button[aria-pressed="true"] { border-color: var(--st-ink); background: var(--st-ink); color: #fff; }
+  .student-list-switch button:focus-visible { outline: 3px solid rgba(17, 17, 17, .2); outline-offset: 2px; }
+
   /* Toolbar */
   .st-toolbar { display: flex; gap: 12px; margin-bottom: 14px; }
   .st-search { position: relative; flex: 1; min-width: 0; }
@@ -323,11 +332,23 @@ include '../../includes/header.php';
   .blacklist-history-entry.is-active { border-left-color: var(--st-red); }
   .st-import-dropzone { padding: 28px 18px; border: 2px dashed var(--st-line); border-radius: 14px; background: var(--st-soft); text-align: center; cursor: pointer; }
   .st-import-dropzone.is-dragging { border-color: var(--st-ink); background: rgba(17, 17, 17, .08); }
-  .st-import-preview { max-height: 360px; overflow: auto; }
+  .st-import-preview { max-height: min(48vh, 460px); overflow: auto; }
   .st-import-preview table { min-width: 840px; }
   .st-import-summary { display: flex; gap: 8px; flex-wrap: wrap; margin: 14px 0; }
-  .st-import-summary span { padding: 6px 10px; border: 1px solid var(--st-line); border-radius: 999px; font-size: .82rem; }
-  .st-import-reason { display: block; margin-top: 4px; color: var(--st-red); font-size: .78rem; }
+  .st-import-summary button { padding: 6px 10px; border: 1px solid var(--st-line); border-radius: 999px; background: #fff; color: var(--st-text); font-size: .82rem; }
+  .st-import-summary button[aria-selected="true"] { border-color: var(--st-ink); background: var(--st-ink); color: #fff; }
+  .st-import-reason-summary { padding: 10px 12px; border: 1px solid var(--st-line); border-radius: 12px; background: var(--st-soft); }
+  .st-import-reason-summary button { padding: 0; border: 0; background: transparent; color: var(--st-red); text-decoration: underline; text-underline-offset: 2px; }
+  .st-import-reason-tag { display: inline-block; padding: 3px 7px; border-radius: 999px; background: #fce8e8; color: #a61b1b; font-size: .75rem; }
+  .st-import-controls { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+  .st-import-preview thead th { position: sticky; top: 0; z-index: 2; background: var(--st-soft); }
+  .st-import-modal .modal-footer { flex-wrap: wrap; }
+  .st-import-rejected-note { margin-right: auto; color: var(--st-red); font-size: .82rem; }
+  @media (max-width: 575.98px) {
+    .st-import-modal .modal-content { border-radius: 0; }
+    .st-import-modal .modal-header, .st-import-modal .modal-body, .st-import-modal .modal-footer { padding-left: 16px; padding-right: 16px; }
+    .st-import-preview { max-height: 52vh; }
+  }
 
   @media (max-width: 720px) {
     .st-stats { grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
@@ -376,6 +397,11 @@ include '../../includes/header.php';
       </div>
     </div>
 
+    <div class="student-list-switch" role="group" aria-label="Student lists">
+      <button type="button" id="activeStudentsButton" aria-pressed="true">Active students <span id="activeStudentsCount">0</span></button>
+      <button type="button" id="blacklistedStudentsButton" aria-pressed="false">Blacklisted students <span id="blacklistedStudentsCount">0</span></button>
+    </div>
+
     <div class="st-toolbar">
       <div class="st-search">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
@@ -414,8 +440,8 @@ include '../../includes/header.php';
   </section>
 </div>
 
-<div class="modal fade st-modal" id="importStudentsModal" tabindex="-1" aria-labelledby="importStudentsTitle" aria-hidden="true">
-  <div class="modal-dialog modal-dialog-centered modal-xl">
+<div class="modal fade st-modal st-import-modal" id="importStudentsModal" tabindex="-1" aria-labelledby="importStudentsTitle" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable modal-xl modal-fullscreen-sm-down">
     <div class="modal-content">
       <div class="modal-header">
         <h2 class="modal-title fs-5" id="importStudentsTitle">Import Student Masterlist</h2>
@@ -447,33 +473,55 @@ include '../../includes/header.php';
         </div>
         <div id="importPreviewStep" class="d-none">
           <p class="text-secondary">Step B · Preview and validation (nothing is saved yet).</p>
-          <div class="st-import-summary" id="studentsImportSummary"></div>
+          <div class="st-import-summary" id="studentsImportSummary" role="tablist" aria-label="Preview row categories"></div>
+          <div class="st-import-controls mb-2">
+            <label class="visually-hidden" for="studentsImportSearch">Search this category</label>
+            <input type="search" class="form-control" id="studentsImportSearch" placeholder="Search student number or name" style="max-width: 320px">
+            <div class="d-flex align-items-center gap-2 flex-wrap">
+              <button type="button" class="btn btn-outline-dark btn-sm" id="downloadRejectedRows">Download rejected rows (CSV)</button>
+              <span class="small text-secondary" id="downloadRejectedRowsNote">Contains student data, handle privately.</span>
+            </div>
+          </div>
+          <div class="st-import-reason-summary mb-2 d-none" id="studentsRejectedReasonSummary">
+            <div class="small fw-semibold mb-1">Why rows were rejected</div>
+            <div class="d-flex gap-3 flex-wrap small" id="studentsRejectedReasonList"></div>
+            <button type="button" class="small mt-1 d-none" id="studentsClearRejectedReason">Clear filter</button>
+          </div>
           <div class="d-flex justify-content-between align-items-center gap-2 mb-2">
-            <span id="studentsImportRowCount" class="small text-secondary"></span>
-            <label class="form-check-label"><input class="form-check-input me-1" type="checkbox" id="studentsRejectedOnly"> Show rejected only</label>
+            <span id="studentsImportRowCount" class="small text-secondary" aria-live="polite"></span>
           </div>
           <div class="st-import-preview table-responsive">
             <table class="table table-sm align-middle">
-              <thead><tr><th>Row</th><th>Student number</th><th>Name</th><th>Program</th><th>Year</th><th>Section</th><th>Status / reason</th></tr></thead>
+              <thead><tr><th>Row</th><th>Student number</th><th>Name</th><th>Program</th><th>Year</th><th>Section</th><th id="studentsImportFinalHeader">Reason</th></tr></thead>
               <tbody id="studentsImportPreviewRows"></tbody>
             </table>
+          </div>
+          <div class="student-pagination pt-2" role="group" aria-label="Preview pages">
+            <span id="studentsImportPageCount" class="small text-secondary"></span>
+            <div class="st-pager">
+              <button class="st-act st-act-ghost" type="button" id="studentsImportPrevious">Previous</button>
+              <button class="st-act st-act-ghost" type="button" id="studentsImportNext">Next</button>
+            </div>
           </div>
         </div>
         <div id="importResultStep" class="d-none">
           <p class="text-secondary">Step C · Import result</p>
           <div id="studentsImportResult"></div>
-          <button type="button" class="btn btn-outline-dark mt-3 d-none" id="downloadRejectedRows">Download rejected rows</button>
+          <button type="button" class="btn btn-outline-dark mt-3 d-none" id="downloadRejectedRowsResult">Download rejected rows (CSV)</button>
         </div>
       </div>
       <div class="modal-footer">
         <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Close</button>
-        <button type="button" class="btn btn-outline-dark d-none" id="studentsImportBack">Back to file</button>
-        <button type="button" class="btn btn-dark" id="studentsImportPreviewButton" disabled>Preview CSV</button>
-        <button type="button" class="btn btn-dark d-none" id="studentsImportMapButton">Preview with mapping</button>
-        <button type="button" class="btn btn-dark d-none" id="studentsImportConfirmButton" disabled>
-          <span class="spinner-border spinner-border-sm me-2 d-none" aria-hidden="true"></span>
-          <span class="button-label">Import students</span>
-        </button>
+        <button type="button" class="btn btn-outline-secondary d-none" id="studentsImportBack">Back to file</button>
+        <button type="button" class="btn btn-outline-dark" id="studentsImportPreviewButton" disabled>Preview CSV</button>
+        <button type="button" class="btn btn-outline-dark d-none" id="studentsImportMapButton">Preview with mapping</button>
+        <div class="d-flex align-items-center gap-2 flex-wrap ms-auto">
+          <span class="st-import-rejected-note d-none" id="studentsImportRejectedNote"></span>
+          <button type="button" class="btn btn-dark d-none" id="studentsImportConfirmButton" disabled>
+            <span class="spinner-border spinner-border-sm me-2 d-none" aria-hidden="true"></span>
+            <span class="button-label">Import students</span>
+          </button>
+        </div>
       </div>
     </div>
   </div>
@@ -519,8 +567,6 @@ include '../../includes/header.php';
               <label for="registerSection" class="form-label">Section</label>
               <input class="form-control" id="registerSection" name="section" type="text" maxlength="20" required>
               <div class="invalid-feedback">Enter the student’s section.</div>
-            </div>
-            <div class="col-md-6">
             </div>
           </div>
         </div>
@@ -607,6 +653,7 @@ document.addEventListener('DOMContentLoaded', function () {
   var students = [];
   var page = 1;
   var pageSize = 10;
+  var studentList = 'active';
   var sortKey = 'full_name';
   var sortDirection = 1;
   var registerModal = bootstrap.Modal.getOrCreateInstance(document.getElementById('registerStudentModal'));
@@ -618,6 +665,9 @@ document.addEventListener('DOMContentLoaded', function () {
   var importMapping = null;
   var importHasNameParts = false;
   var importAvailable = <?php echo $masterlist_imported ? 'false' : 'true'; ?>;
+  var importTab = 'rejected';
+  var importPage = 1;
+  var importReasonFilter = '';
 
   function escapeText(value) {
     return value === null || value === undefined ? '' : String(value);
@@ -672,6 +722,9 @@ document.addEventListener('DOMContentLoaded', function () {
     document.getElementById('studentsImportMapButton').classList.toggle('d-none', step !== 'importMapStep');
     document.getElementById('studentsImportConfirmButton').classList.toggle('d-none', step !== 'importPreviewStep');
     document.getElementById('studentsImportBack').classList.toggle('d-none', step === 'importChooseStep' || step === 'importResultStep');
+    document.getElementById('studentsImportRejectedNote').classList.toggle(
+      'd-none', step !== 'importPreviewStep' || !importPreview || !importPreview.counts.rejected
+    );
   }
 
   function setImportError(message) {
@@ -744,7 +797,8 @@ document.addEventListener('DOMContentLoaded', function () {
       ['full_name', 'Name', true],
       ['program', 'Program', false],
       ['year_level', 'Year', false],
-      ['section', 'Section', false]
+      ['section', 'Section', false],
+      ['contact', 'Contact', false]
     ].forEach(function (field) {
       container.appendChild(mappingSelect(field[0], field[1], field[2], payload.headers, importMapping[field[0]]));
     });
@@ -761,68 +815,171 @@ document.addEventListener('DOMContentLoaded', function () {
 
   function renderImportPreview(payload) {
     importPreview = payload;
-    var summary = document.getElementById('studentsImportSummary');
-    summary.replaceChildren();
-    [
-      ['Valid (new)', payload.counts.valid_new],
-      ['Will update', payload.counts.will_update],
-      ['Skipped', payload.counts.skipped],
-      ['Rejected', payload.counts.rejected]
-    ].forEach(function (entry) {
-      var item = document.createElement('span');
-      item.textContent = entry[0] + ': ' + entry[1];
-      summary.appendChild(item);
-    });
-    document.getElementById('studentsImportRowCount').textContent =
-      payload.total_rows + ' non-empty data row(s); showing the first ' + payload.preview.length + '.';
+    var counts = { valid: 0, update: 0, skipped: 0, rejected: 0 };
+    payload.rows.forEach(function (row) { counts[row.category]++; });
+    payload.counts = {
+      valid_new: counts.valid,
+      will_update: counts.update,
+      skipped: counts.skipped,
+      rejected: counts.rejected
+    };
+    importTab = counts.rejected ? 'rejected' : 'valid';
+    importPage = 1;
+    importReasonFilter = '';
+    document.getElementById('studentsImportSearch').value = '';
+    renderImportCategoryTabs();
+    renderRejectedReasonSummary();
     renderImportPreviewRows();
     var importCount = payload.counts.valid_new + payload.counts.will_update;
     var button = document.getElementById('studentsImportConfirmButton');
     button.disabled = !payload.importable;
-    button.dataset.defaultLabel = 'Import ' + importCount + ' students';
+    button.dataset.defaultLabel = 'Import ' + formatImportNumber(importCount) + ' students';
     button.querySelector('.button-label').textContent = button.dataset.defaultLabel;
+    var rejectedNote = document.getElementById('studentsImportRejectedNote');
+    rejectedNote.textContent = counts.rejected
+      ? formatImportNumber(counts.rejected) + ' rejected rows will not be imported.'
+      : '';
+    rejectedNote.classList.toggle('d-none', !counts.rejected);
+    document.getElementById('downloadRejectedRows').classList.toggle('d-none', !counts.rejected);
+    document.getElementById('downloadRejectedRowsNote').classList.toggle('d-none', !counts.rejected);
     showImportStep('importPreviewStep');
+  }
+
+  function formatImportNumber(value) {
+    return Number(value || 0).toLocaleString('en-US');
+  }
+
+  function renderImportCategoryTabs() {
+    var summary = document.getElementById('studentsImportSummary');
+    summary.replaceChildren();
+    [
+      ['valid', 'Valid (new)', importPreview.counts.valid_new],
+      ['update', 'Will update', importPreview.counts.will_update],
+      ['skipped', 'Skipped', importPreview.counts.skipped],
+      ['rejected', 'Rejected', importPreview.counts.rejected]
+    ].forEach(function (entry) {
+      var button = document.createElement('button');
+      button.type = 'button';
+      button.setAttribute('role', 'tab');
+      button.setAttribute('aria-selected', importTab === entry[0] ? 'true' : 'false');
+      button.textContent = entry[1] + ': ' + formatImportNumber(entry[2]);
+      button.addEventListener('click', function () {
+        importTab = entry[0];
+        importPage = 1;
+        importReasonFilter = '';
+        renderImportCategoryTabs();
+        renderRejectedReasonSummary();
+        renderImportPreviewRows();
+      });
+      summary.appendChild(button);
+    });
+  }
+
+  function importReasonLabel(code) {
+    var labels = {
+      invalid_student_number: 'Invalid student number',
+      missing_name: 'Missing name',
+      duplicate_in_file: 'Duplicate in file',
+      template_row: 'Template row',
+      name_too_long: 'Name too long',
+      field_too_long: 'Field too long'
+    };
+    return labels[code] || 'Other validation issue';
+  }
+
+  function renderRejectedReasonSummary() {
+    var summary = document.getElementById('studentsRejectedReasonSummary');
+    var list = document.getElementById('studentsRejectedReasonList');
+    var clearButton = document.getElementById('studentsClearRejectedReason');
+    var grouped = {};
+    importPreview.rows.forEach(function (row) {
+      if (row.category !== 'rejected') return;
+      var code = row.reason_code || 'other';
+      grouped[code] = (grouped[code] || 0) + 1;
+    });
+    list.replaceChildren();
+    Object.keys(grouped).forEach(function (code) {
+      var button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = importReasonLabel(code) + ': ' + formatImportNumber(grouped[code]);
+      button.setAttribute('aria-pressed', importReasonFilter === code ? 'true' : 'false');
+      button.addEventListener('click', function () {
+        importTab = 'rejected';
+        importReasonFilter = importReasonFilter === code ? '' : code;
+        importPage = 1;
+        renderImportCategoryTabs();
+        renderRejectedReasonSummary();
+        renderImportPreviewRows();
+      });
+      list.appendChild(button);
+    });
+    summary.classList.toggle('d-none', !Object.keys(grouped).length || importTab !== 'rejected');
+    clearButton.classList.toggle('d-none', !importReasonFilter);
   }
 
   function renderImportPreviewRows() {
     if (!importPreview) return;
-    var onlyRejected = document.getElementById('studentsRejectedOnly').checked;
-    var rows = onlyRejected
-      ? importPreview.preview.filter(function (row) { return row.status === 'Rejected'; })
-      : importPreview.preview;
+    var search = document.getElementById('studentsImportSearch').value.trim().toLocaleLowerCase();
+    var rows = importPreview.rows.filter(function (row) {
+      if (row.category !== importTab) return false;
+      if (importReasonFilter && row.reason_code !== importReasonFilter) return false;
+      var values = row.category === 'rejected' ? row.original : row.normalized;
+      return !search || [values.student_no, values.full_name].join(' ').toLocaleLowerCase().indexOf(search) !== -1;
+    });
+    var total = rows.length;
+    var pageCount = Math.max(1, Math.ceil(total / 50));
+    importPage = Math.min(importPage, pageCount);
+    var firstIndex = total ? (importPage - 1) * 50 : 0;
+    var visibleRows = rows.slice(firstIndex, firstIndex + 50);
     var body = document.getElementById('studentsImportPreviewRows');
     body.replaceChildren();
-    if (!rows.length) {
+    document.getElementById('studentsImportRowCount').textContent = total
+      ? 'Showing ' + formatImportNumber(firstIndex + 1) + '-' +
+        formatImportNumber(Math.min(firstIndex + visibleRows.length, total)) + ' of ' + formatImportNumber(total)
+      : 'Showing 0 of 0';
+    document.getElementById('studentsImportPageCount').textContent =
+      'Page ' + importPage + ' of ' + pageCount;
+    document.getElementById('studentsImportPrevious').disabled = importPage <= 1;
+    document.getElementById('studentsImportNext').disabled = importPage >= pageCount;
+    document.getElementById('studentsImportFinalHeader').textContent = importTab === 'rejected' ? 'Reason' : 'Status';
+    if (!visibleRows.length) {
       var empty = document.createElement('tr');
       var cell = document.createElement('td');
       cell.colSpan = 7;
       cell.className = 'text-center text-secondary py-4';
-      cell.textContent = onlyRejected ? 'No rejected rows in the first 50 rows.' : 'No data rows to preview.';
+      if (!total && !search && !importReasonFilter) {
+        var emptyMessages = {
+          valid: 'No valid (new) rows. Everything in the file is either already registered or needs correction.',
+          update: 'No students will be updated.',
+          skipped: 'No already-registered students will be skipped.',
+          rejected: 'No rejected rows. Everything in the file is valid.'
+        };
+        cell.textContent = emptyMessages[importTab];
+      } else {
+        cell.textContent = 'No rows match your search or reason filter.';
+      }
       empty.appendChild(cell);
       body.appendChild(empty);
-      return;
     }
-    rows.forEach(function (row) {
+    visibleRows.forEach(function (row) {
       var tr = document.createElement('tr');
+      var values = row.category === 'rejected' ? row.original : row.normalized;
       [
-        row.file_row, row.student_no, row.full_name, row.program,
-        row.year_level, row.section
+        row.file_row, values.student_no, values.full_name, values.program,
+        values.year_level, values.section
       ].forEach(function (value) {
         var td = document.createElement('td');
         td.textContent = escapeText(value) || '—';
         tr.appendChild(td);
       });
       var statusCell = document.createElement('td');
-      var badge = document.createElement('span');
-      badge.className = 'badge ' + (row.status === 'Rejected' ? 'text-bg-danger' :
-        (row.status === 'Valid (new)' ? 'text-bg-success' : 'text-bg-secondary'));
-      badge.textContent = row.status;
-      statusCell.appendChild(badge);
-      if (row.reason) {
+      if (row.category === 'rejected') {
         var reason = document.createElement('span');
-        reason.className = 'st-import-reason';
+        reason.className = 'st-import-reason-tag';
         reason.textContent = row.reason;
         statusCell.appendChild(reason);
+      } else {
+        statusCell.textContent = row.reason || row.status;
       }
       tr.appendChild(statusCell);
       body.appendChild(tr);
@@ -836,8 +993,19 @@ document.addEventListener('DOMContentLoaded', function () {
   }
 
   function downloadRejectedCsv(rows) {
-    var lines = [['row_number', 'student_number', 'reason']].concat(rows.map(function (row) {
-      return [row.file_row, row.student_no, row.reason];
+    var lines = [['file_row', 'student_number', 'name', 'program', 'year', 'section', 'contact', 'reason']].concat(rows.map(function (row) {
+      var original = row.original || {
+        student_no: row.student_no,
+        full_name: row.full_name,
+        program: row.program,
+        year_level: row.year_level,
+        section: row.section,
+        contact: ''
+      };
+      return [
+        row.file_row, original.student_no, original.full_name, original.program,
+        original.year_level, original.section, original.contact, row.reason
+      ];
     })).map(function (line) {
       return line.map(safeCsvCell).join(',');
     });
@@ -847,7 +1015,7 @@ document.addEventListener('DOMContentLoaded', function () {
     link.href = url;
     link.download = 'rejected-students.csv';
     link.click();
-    URL.revokeObjectURL(url);
+    window.setTimeout(function () { URL.revokeObjectURL(url); }, 0);
   }
 
   function chooseImportFile(file) {
@@ -951,8 +1119,32 @@ document.addEventListener('DOMContentLoaded', function () {
   document.getElementById('studentsImportBack').addEventListener('click', function () {
     showImportStep('importChooseStep');
   });
-  document.getElementById('studentsRejectedOnly').addEventListener('change', renderImportPreviewRows);
+  document.getElementById('studentsImportSearch').addEventListener('input', function () {
+    importPage = 1;
+    renderImportPreviewRows();
+  });
+  document.getElementById('studentsImportPrevious').addEventListener('click', function () {
+    if (importPage > 1) {
+      importPage--;
+      renderImportPreviewRows();
+    }
+  });
+  document.getElementById('studentsImportNext').addEventListener('click', function () {
+    importPage++;
+    renderImportPreviewRows();
+  });
+  document.getElementById('studentsClearRejectedReason').addEventListener('click', function () {
+    importReasonFilter = '';
+    importPage = 1;
+    renderRejectedReasonSummary();
+    renderImportPreviewRows();
+  });
   document.getElementById('downloadRejectedRows').addEventListener('click', function () {
+    if (importPreview) downloadRejectedCsv(importPreview.rows.filter(function (row) {
+      return row.category === 'rejected';
+    }));
+  });
+  document.getElementById('downloadRejectedRowsResult').addEventListener('click', function () {
     if (this._rejectedRows) downloadRejectedCsv(this._rejectedRows);
   });
   document.getElementById('studentsImportConfirmButton').addEventListener('click', function () {
@@ -971,7 +1163,9 @@ document.addEventListener('DOMContentLoaded', function () {
       document.getElementById('importStudentsButton').classList.add('d-none');
       var rejectedButton = document.getElementById('downloadRejectedRows');
       rejectedButton._rejectedRows = payload.rejected_rows || [];
-      rejectedButton.classList.toggle('d-none', !rejectedButton._rejectedRows.length);
+      var resultRejectedButton = document.getElementById('downloadRejectedRowsResult');
+      resultRejectedButton._rejectedRows = rejectedButton._rejectedRows;
+      resultRejectedButton.classList.toggle('d-none', !resultRejectedButton._rejectedRows.length);
       showImportStep('importResultStep');
       if (window.notify) {
         window.notify.success('Import complete', counts.added + ' added · ' + counts.updated +
@@ -998,8 +1192,13 @@ document.addEventListener('DOMContentLoaded', function () {
     document.getElementById('studentsCsvFile').value = '';
     document.getElementById('studentsCsvFilename').textContent = 'CSV only · up to 5 MB';
     document.getElementById('studentsImportPreviewButton').disabled = true;
-    document.getElementById('studentsRejectedOnly').checked = false;
-    document.getElementById('downloadRejectedRows')._rejectedRows = [];
+    document.getElementById('studentsImportSearch').value = '';
+    document.getElementById('downloadRejectedRowsResult')._rejectedRows = [];
+    document.getElementById('downloadRejectedRows').classList.add('d-none');
+    document.getElementById('downloadRejectedRowsNote').classList.add('d-none');
+    importTab = 'rejected';
+    importPage = 1;
+    importReasonFilter = '';
     setImportError('');
     showImportStep('importChooseStep');
   });
@@ -1012,10 +1211,11 @@ document.addEventListener('DOMContentLoaded', function () {
   function filteredStudents() {
     var term = document.getElementById('studentSearch').value.trim().toLocaleLowerCase();
     return students.filter(function (student) {
-      return !term || [
+      return (studentList === 'blacklisted' ? !!student.blacklist_id : !student.blacklist_id) &&
+        (!term || [
         student.student_no, student.full_name, student.program, student.year_level,
         student.section
-      ].join(' ').toLocaleLowerCase().indexOf(term) !== -1;
+      ].join(' ').toLocaleLowerCase().indexOf(term) !== -1);
     }).sort(function (first, second) {
       return studentSortValue(first, sortKey).localeCompare(studentSortValue(second, sortKey), undefined, { numeric: true }) * sortDirection;
     });
@@ -1053,6 +1253,10 @@ document.addEventListener('DOMContentLoaded', function () {
     document.getElementById('statTotal').textContent = students.length;
     document.getElementById('statBlacklisted').textContent = blocked;
     document.getElementById('statActive').textContent = students.length - blocked;
+    document.getElementById('activeStudentsCount').textContent = students.length - blocked;
+    document.getElementById('blacklistedStudentsCount').textContent = blocked;
+    document.getElementById('activeStudentsButton').setAttribute('aria-pressed', String(studentList === 'active'));
+    document.getElementById('blacklistedStudentsButton').setAttribute('aria-pressed', String(studentList === 'blacklisted'));
   }
 
   function renderStudents() {
@@ -1068,7 +1272,11 @@ document.addEventListener('DOMContentLoaded', function () {
       var emptyCell = document.createElement('td');
       emptyCell.colSpan = 5;
       emptyCell.className = 'st-empty';
-      emptyCell.textContent = students.length ? 'No students match your search.' : 'No students registered yet.';
+      emptyCell.textContent = document.getElementById('studentSearch').value.trim()
+        ? 'No ' + (studentList === 'blacklisted' ? 'blacklisted' : 'active') + ' students match your search.'
+        : studentList === 'blacklisted'
+          ? 'No blacklisted students.'
+          : students.length ? 'No active students.' : 'No students registered yet.';
       empty.appendChild(emptyCell);
       body.appendChild(empty);
     } else {
@@ -1086,12 +1294,6 @@ document.addEventListener('DOMContentLoaded', function () {
         name.className = 'st-name';
         name.textContent = escapeText(student.full_name) || '—';
         text.appendChild(name);
-        if (blocked) {
-          var blockedTag = document.createElement('span');
-          blockedTag.className = 'st-blacklisted-tag';
-          blockedTag.textContent = 'Blacklisted';
-          text.appendChild(blockedTag);
-        }
         if (student.contact_number) {
           var contact = document.createElement('div');
           contact.className = 'st-sub';
@@ -1130,7 +1332,9 @@ document.addEventListener('DOMContentLoaded', function () {
     var first = results.length ? (page - 1) * pageSize + 1 : 0;
     var last = Math.min(page * pageSize, results.length);
     document.getElementById('studentResultCount').textContent =
-      results.length ? 'Showing ' + first + '–' + last + ' of ' + results.length + ' students' : '0 students';
+      results.length
+        ? 'Showing ' + first + '–' + last + ' of ' + results.length + ' ' + studentList + ' students'
+        : '0 ' + studentList + ' students';
     document.getElementById('studentPreviousPage').disabled = page <= 1;
     document.getElementById('studentNextPage').disabled = page >= pageCount;
   }
@@ -1231,6 +1435,18 @@ document.addEventListener('DOMContentLoaded', function () {
   }
 
   document.getElementById('studentSearch').addEventListener('input', function () {
+    page = 1;
+    renderStudents();
+  });
+  document.getElementById('activeStudentsButton').addEventListener('click', function () {
+    if (studentList === 'active') return;
+    studentList = 'active';
+    page = 1;
+    renderStudents();
+  });
+  document.getElementById('blacklistedStudentsButton').addEventListener('click', function () {
+    if (studentList === 'blacklisted') return;
+    studentList = 'blacklisted';
     page = 1;
     renderStudents();
   });

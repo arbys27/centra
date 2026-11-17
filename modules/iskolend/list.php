@@ -37,8 +37,11 @@ if (($_GET['action'] ?? '') === 'records') {
         exit;
     }
 
+    $overdue_expression = iskolend_overdue_sql('b');
+    $days_late_expression = iskolend_days_late_sql('b');
+    $returned_late_expression = iskolend_returned_late_sql('b');
     $status_expression = "CASE
-        WHEN b.status = 'Borrowed' AND b.date_returned IS NULL AND b.due_date < CURDATE() THEN 'overdue'
+        WHEN {$overdue_expression} THEN 'overdue'
         WHEN b.status = 'Borrowed' AND b.date_returned IS NULL THEN 'borrowed'
         WHEN b.condition_on_return = 'Damaged' THEN 'damaged'
         WHEN b.condition_on_return = 'Lost' THEN 'lost'
@@ -67,6 +70,41 @@ if (($_GET['action'] ?? '') === 'records') {
     $where = $conditions ? 'WHERE ' . implode(' AND ', $conditions) : '';
 
     try {
+        $summary_query = $pdo->prepare(
+            "SELECT
+                (SELECT COUNT(*) FROM iskolend_borrow
+                 WHERE date_borrowed >= CURRENT_DATE()
+                   AND date_borrowed < DATE_ADD(CURRENT_DATE(), INTERVAL 1 DAY)) AS borrowed_today,
+                (SELECT COUNT(*) FROM iskolend_borrow
+                 WHERE date_returned >= CURRENT_DATE()
+                   AND date_returned < DATE_ADD(CURRENT_DATE(), INTERVAL 1 DAY)) AS returned_today,
+                (SELECT COUNT(*) FROM iskolend_borrow b WHERE {$overdue_expression}) AS not_returned"
+        );
+        $summary_query->execute();
+        $summary = $summary_query->fetch();
+
+        $not_returned_query = $pdo->prepare(
+            "SELECT b.student_no, b.full_name, b.program, b.year_level,
+                    COALESCE(s.section, '') AS section,
+                    COALESCE(s.contact_number, '') AS contact_number,
+                    b.item_name, b.date_borrowed, b.due_date,
+                    {$days_late_expression} AS days_late
+             FROM iskolend_borrow b
+             LEFT JOIN students s ON s.student_no = b.student_no
+             WHERE {$overdue_expression}
+             ORDER BY b.date_borrowed ASC, b.id ASC"
+        );
+        $not_returned_query->execute();
+        $not_returned = $not_returned_query->fetchAll();
+        $deadline = get_iskolend_return_deadline($pdo);
+        foreach ($not_returned as &$late_record) {
+            $late_record['days_late'] = (int)$late_record['days_late'];
+            $late_record['lateness'] = $late_record['days_late'] === 0
+                ? 'Late since ' . date('g:i A', strtotime($deadline)) . ' today'
+                : $late_record['days_late'] . ' ' . ($late_record['days_late'] === 1 ? 'day' : 'days') . ' late';
+        }
+        unset($late_record);
+
         $count_query = $pdo->prepare(
             "SELECT COUNT(*)
              FROM iskolend_borrow b
@@ -83,7 +121,10 @@ if (($_GET['action'] ?? '') === 'records') {
                     COALESCE(s.section, '') AS section, b.item_name,
                     COALESCE(b.quantity, b.qty_borrowed, 1) AS quantity,
                     b.date_borrowed, b.due_date, b.date_returned,
-                    b.condition_on_return, {$status_expression} AS record_status
+                    b.condition_on_return, {$status_expression} AS record_status,
+                    {$overdue_expression} AS overdue,
+                    {$days_late_expression} AS days_late,
+                    {$returned_late_expression} AS returned_late
              FROM iskolend_borrow b
              LEFT JOIN students s ON s.student_no = b.student_no
              {$where}
@@ -102,6 +143,9 @@ if (($_GET['action'] ?? '') === 'records') {
         foreach ($records as &$record) {
             $record['quantity'] = (int)$record['quantity'];
             $record['record_status'] = (string)$record['record_status'];
+            $record['days_late'] = (int)$record['days_late'];
+            $record['overdue'] = (bool)$record['overdue'];
+            $record['returned_late'] = (bool)$record['returned_late'];
         }
         unset($record);
     } catch (PDOException $exception) {
@@ -117,12 +161,23 @@ if (($_GET['action'] ?? '') === 'records') {
         'page' => $page,
         'page_size' => $page_size,
         'page_count' => $page_count,
+        'summary' => [
+            'borrowed_today' => (int)$summary['borrowed_today'],
+            'returned_today' => (int)$summary['returned_today'],
+            'not_returned' => (int)$summary['not_returned'],
+        ],
+        'not_returned' => $not_returned,
+        'return_deadline_time' => $deadline,
     ], JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
     exit;
 }
 
 $base = '../../';
 $page_title = 'ISKOLEND Records';
+$initial_status = $_GET['status'] ?? 'all';
+if (!is_string($initial_status) || !in_array($initial_status, ['all', 'borrowed', 'overdue', 'returned', 'damaged', 'lost'], true)) {
+    $initial_status = 'all';
+}
 include __DIR__ . '/../../includes/header.php';
 ?>
 <link rel="stylesheet" href="<?php echo $base; ?>assets/css/iskolend-records.css">
@@ -155,6 +210,61 @@ include __DIR__ . '/../../includes/header.php';
   line-height: 1.5;
 }
 .iskolend-records-page .iskolend-export-btn { justify-self: end; }
+.iskolend-record-summary { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; }
+.iskolend-record-summary-card { padding:16px 20px; text-align:left; color:inherit; text-decoration:none; }
+.iskolend-record-summary-card.is-danger { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+.iskolend-record-summary-card.is-danger .not-returned-filter { padding:0; border:0; background:transparent; color:inherit; font:inherit; text-align:left; cursor:pointer; }
+.iskolend-view-list-link { flex:none; color:#812d2d; font-size:.78rem; font-weight:650; white-space:nowrap; }
+.iskolend-view-list-link[hidden] { display:none; }
+.iskolend-record-summary-card strong { display:block; font-size:1.4rem; }
+.iskolend-record-summary-card span { color:#6c6c69; font-size:.86rem; }
+.iskolend-record-summary-card.is-danger { border-color:#e3b8b8; background:#fbf1f1; color:#812d2d; }
+.iskolend-not-returned { overflow:hidden; border-left:4px solid #e3e3e1; }
+.iskolend-not-returned.has-overdue { border-left-color:#b42318; }
+.iskolend-not-returned-heading { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:18px 20px; }
+.iskolend-not-returned-heading h3 { margin:0; font-size:1.05rem; }
+.iskolend-not-returned-table-wrap { overflow-x:auto; }
+.iskolend-not-returned-table { width:100%; min-width:0; table-layout:fixed; font-size:.76rem; }
+.iskolend-not-returned-table th,
+.iskolend-not-returned-table td { padding:6px 7px; overflow-wrap:anywhere; }
+.iskolend-not-returned-table th:nth-child(1),
+.iskolend-not-returned-table td:nth-child(1) { width:13%; white-space:nowrap; }
+.iskolend-not-returned-table th:nth-child(2),
+.iskolend-not-returned-table td:nth-child(2) { width:16%; }
+.iskolend-not-returned-table th:nth-child(3),
+.iskolend-not-returned-table td:nth-child(3) { width:17%; }
+.iskolend-not-returned-table th:nth-child(4),
+.iskolend-not-returned-table td:nth-child(4) { width:12%; }
+.iskolend-not-returned-table th:nth-child(5),
+.iskolend-not-returned-table td:nth-child(5) { width:13%; }
+.iskolend-not-returned-table th:nth-child(6),
+.iskolend-not-returned-table td:nth-child(6) { width:14%; white-space:nowrap; }
+.iskolend-not-returned-table th:nth-child(7),
+.iskolend-not-returned-table td:nth-child(7) { width:15%; white-space:nowrap; }
+.iskolend-not-returned-empty { padding:10px 18px 14px; color:#6c6c69; font-size:.88rem; }
+.iskolend-not-returned.is-empty .iskolend-not-returned-heading { padding-bottom:8px; }
+.iskolend-not-returned.is-empty .iskolend-not-returned-table-wrap { display:none; }
+.iskolend-not-returned-empty[hidden] { display:none; }
+.iskolend-overdue-row { background:#fff6f5 !important; }
+.iskolend-late-tag { display:inline-block; padding:2px 7px; border-radius:99px; background:#f6eeee; color:#812d2d; font-size:.72rem; font-weight:650; white-space:nowrap; }
+.iskolend-record-state { text-align:center; padding:24px !important; }
+@media (max-width:575px) {
+  .iskolend-not-returned-table,
+  .iskolend-not-returned-table tbody,
+  .iskolend-not-returned-table tr,
+  .iskolend-not-returned-table td { display:block; width:100%; }
+  .iskolend-not-returned-table thead { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; }
+  .iskolend-not-returned-table tbody tr { margin:8px; width:calc(100% - 16px); padding:7px 10px; border:1px solid #e3e3e1; border-radius:10px; background:#fff; }
+  .iskolend-not-returned-table td,
+  .iskolend-not-returned-table td:nth-child(n) { display:flex; justify-content:space-between; gap:12px; width:100%; padding:5px 0; border:0; text-align:right; white-space:normal; }
+  .iskolend-not-returned-table td::before { content:attr(data-label); flex:0 0 42%; color:#6c6c69; font-weight:650; text-align:left; }
+  .iskolend-not-returned-table td.is-nowrap { white-space:nowrap; }
+}
+@media (max-width:720px) {
+  .iskolend-record-summary { grid-template-columns:1fr; }
+  .iskolend-not-returned-heading { align-items:stretch; flex-direction:column; }
+  .iskolend-record-summary-card.is-danger { align-items:flex-start; }
+}
 
 /* Filter row: one baseline, equal control heights, consistent labels */
 .iskolend-records-page .iskolend-record-filters {
@@ -206,6 +316,15 @@ include __DIR__ . '/../../includes/header.php';
     <button class="btn iskolend-export-btn" type="button" id="exportIskolendPdf">Export PDF</button>
   </div>
 
+  <section class="iskolend-record-summary" aria-label="Today's borrowing summary">
+    <div class="card iskolend-record-summary-card"><strong id="borrowedTodayCount">—</strong><span>Borrowed today</span></div>
+    <div class="card iskolend-record-summary-card"><strong id="returnedTodayCount">—</strong><span>Returned today</span></div>
+    <div class="card iskolend-record-summary-card" id="notReturnedSummary">
+      <button class="not-returned-filter" type="button" aria-label="Filter records to overdue"><strong id="notReturnedCount">—</strong><span>Not returned (overdue items right now)</span></button>
+      <a class="iskolend-view-list-link" href="#notReturnedPanel" hidden>View list ↓</a>
+    </div>
+  </section>
+
   <section class="card fade-in-up">
     <form id="recordsFilters" class="iskolend-record-filters">
       <div class="iskolend-record-search">
@@ -215,12 +334,12 @@ include __DIR__ . '/../../includes/header.php';
       <div>
         <label for="recordsStatus" class="form-label">Status</label>
         <select class="form-select" id="recordsStatus">
-          <option value="all">All statuses</option>
-          <option value="borrowed">Borrowed</option>
-          <option value="overdue">Overdue</option>
-          <option value="returned">Returned</option>
-          <option value="damaged">Damaged</option>
-          <option value="lost">Lost</option>
+          <option value="all"<?php echo $initial_status === 'all' ? ' selected' : ''; ?>>All statuses</option>
+          <option value="borrowed"<?php echo $initial_status === 'borrowed' ? ' selected' : ''; ?>>Borrowed</option>
+          <option value="overdue"<?php echo $initial_status === 'overdue' ? ' selected' : ''; ?>>Overdue</option>
+          <option value="returned"<?php echo $initial_status === 'returned' ? ' selected' : ''; ?>>Returned</option>
+          <option value="damaged"<?php echo $initial_status === 'damaged' ? ' selected' : ''; ?>>Damaged</option>
+          <option value="lost"<?php echo $initial_status === 'lost' ? ' selected' : ''; ?>>Lost</option>
         </select>
       </div>
       <div>
@@ -246,10 +365,10 @@ include __DIR__ . '/../../includes/header.php';
           <tr>
             <th>Student number</th><th>Name</th><th>Program</th><th>Year and section</th>
             <th>Item</th><th>Quantity</th><th>Date borrowed</th><th>Due date</th>
-            <th>Date returned</th><th>Condition</th><th>Status</th>
+            <th>Date returned</th><th>Condition</th><th>Days late</th><th>Status</th><th>Action</th>
           </tr>
         </thead>
-        <tbody id="recordsBody"><tr><td colspan="11" class="iskolend-record-state">Loading records…</td></tr></tbody>
+        <tbody id="recordsBody"><tr><td colspan="13" class="iskolend-record-state">Loading records…</td></tr></tbody>
       </table>
     </div>
     <div class="iskolend-record-pagination">
@@ -258,6 +377,20 @@ include __DIR__ . '/../../includes/header.php';
         <button class="btn btn-outline btn-sm" type="button" id="recordsPrevious" disabled>Previous</button>
         <button class="btn btn-outline btn-sm" type="button" id="recordsNext" disabled>Next</button>
       </div>
+    </div>
+  </section>
+
+  <section class="card iskolend-not-returned" id="notReturnedPanel" aria-labelledby="notReturnedTitle">
+    <div class="iskolend-not-returned-heading">
+      <h3 id="notReturnedTitle">Not yet returned (—)</h3>
+      <button class="btn btn-outline btn-sm" type="button" id="exportNotReturnedPdf">Export not-returned list (PDF)</button>
+    </div>
+    <div class="iskolend-not-returned-empty" id="notReturnedEmptyMessage" hidden>Everything borrowed has been returned.</div>
+    <div class="iskolend-not-returned-table-wrap">
+      <table class="table align-middle iskolend-not-returned-table">
+        <thead><tr><th>Student number</th><th>Name</th><th>Program and year/section</th><th>Contact number</th><th>Item</th><th>Date borrowed</th><th>How late</th></tr></thead>
+        <tbody id="notReturnedBody"><tr><td colspan="7" class="iskolend-record-state">Loading overdue items…</td></tr></tbody>
+      </table>
     </div>
   </section>
 </div>
@@ -275,6 +408,8 @@ document.addEventListener('DOMContentLoaded', function () {
   var searchTimer = null;
   var latestRequest = 0;
   var body = document.getElementById('recordsBody');
+  var notReturnedBody = document.getElementById('notReturnedBody');
+  var notReturnedRecords = [];
 
   function statusLabel(status) {
     return String(status || '').replace(/\b\w/g, function (letter) { return letter.toUpperCase(); });
@@ -283,11 +418,19 @@ document.addEventListener('DOMContentLoaded', function () {
   function formatDate(value, includeTime) {
     if (!value) return '—';
     var source = String(value);
-    var date = new Date(source.length === 10 ? source + 'T00:00:00' : source.replace(' ', 'T'));
+    var date = new Date(source.length === 10 ? source + 'T00:00:00+08:00' : source.replace(' ', 'T') + '+08:00');
     if (Number.isNaN(date.getTime())) return source;
     return date.toLocaleString(undefined, includeTime
-      ? { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }
-      : { year: 'numeric', month: 'short', day: 'numeric' });
+      ? { timeZone: 'Asia/Manila', year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }
+      : { timeZone: 'Asia/Manila', year: 'numeric', month: 'short', day: 'numeric' });
+  }
+
+  function formatDueDate(value) {
+    if (!value) return '—';
+    var parts = String(window.returnDeadline).split(':');
+    var hour = Number(parts[0]);
+    var deadline = (hour % 12 || 12) + ':' + parts[1] + ' ' + (hour >= 12 ? 'PM' : 'AM');
+    return formatDate(value, false) + ', ' + deadline;
   }
 
   function filteredUrl(exportAll) {
@@ -316,13 +459,14 @@ document.addEventListener('DOMContentLoaded', function () {
     if (!records.length) {
       var emptyRow = document.createElement('tr');
       var emptyCell = appendCell(emptyRow, 'No borrowing records match these filters.');
-      emptyCell.colSpan = 11;
+      emptyCell.colSpan = 13;
       emptyCell.className = 'iskolend-record-state';
       body.appendChild(emptyRow);
       return;
     }
     records.forEach(function (record) {
       var row = document.createElement('tr');
+      if (record.overdue) row.className = 'iskolend-overdue-row';
       appendCell(row, record.student_no);
       appendCell(row, record.full_name);
       appendCell(row, record.program);
@@ -330,16 +474,70 @@ document.addEventListener('DOMContentLoaded', function () {
       appendCell(row, record.item_name);
       appendCell(row, record.quantity);
       appendCell(row, formatDate(record.date_borrowed, true));
-      appendCell(row, formatDate(record.due_date, false));
+      appendCell(row, formatDueDate(record.due_date));
       appendCell(row, formatDate(record.date_returned, true));
       appendCell(row, record.condition_on_return);
+      var daysLateCell = appendCell(row, record.overdue ? record.days_late + (record.days_late === 1 ? ' day' : ' days') : '—');
+      if (record.returned_late) {
+        var returnedTag = document.createElement('span');
+        returnedTag.className = 'iskolend-late-tag';
+        returnedTag.textContent = 'Returned late';
+        daysLateCell.appendChild(document.createTextNode(' '));
+        daysLateCell.appendChild(returnedTag);
+      }
       var statusCell = document.createElement('td');
       var badge = document.createElement('span');
       badge.className = 'iskolend-status-badge is-' + record.record_status;
       badge.textContent = statusLabel(record.record_status);
       statusCell.appendChild(badge);
       row.appendChild(statusCell);
+      var actionCell = document.createElement('td');
+      if (record.record_status === 'borrowed' || record.record_status === 'overdue') {
+        var returnLink = document.createElement('a');
+        returnLink.className = 'iskolend-record-return';
+        returnLink.href = 'return.php?student_no=' + encodeURIComponent(record.student_no);
+        returnLink.textContent = 'Return';
+        actionCell.appendChild(returnLink);
+      } else {
+        actionCell.textContent = '—';
+      }
+      row.appendChild(actionCell);
       body.appendChild(row);
+    });
+  }
+
+  function renderNotReturned() {
+    notReturnedBody.replaceChildren();
+    var panel = document.getElementById('notReturnedPanel');
+    var emptyMessage = document.getElementById('notReturnedEmptyMessage');
+    if (!notReturnedRecords.length) {
+      panel.classList.add('is-empty');
+      panel.classList.remove('has-overdue');
+      emptyMessage.hidden = false;
+      return;
+    }
+    panel.classList.remove('is-empty');
+    panel.classList.add('has-overdue');
+    emptyMessage.hidden = true;
+    notReturnedRecords.forEach(function (record) {
+      var row = document.createElement('tr');
+      var studentNumber = appendCell(row, record.student_no);
+      studentNumber.dataset.label = 'Student number';
+      studentNumber.classList.add('is-nowrap');
+      var name = appendCell(row, record.full_name);
+      name.dataset.label = 'Name';
+      var program = appendCell(row, [record.program, [record.year_level, record.section].filter(Boolean).join('-')].filter(Boolean).join(' · '));
+      program.dataset.label = 'Program and year/section';
+      var contact = appendCell(row, record.contact_number);
+      contact.dataset.label = 'Contact number';
+      var item = appendCell(row, record.item_name);
+      item.dataset.label = 'Item';
+      var borrowed = appendCell(row, formatDate(record.date_borrowed, true));
+      borrowed.dataset.label = 'Date borrowed';
+      borrowed.classList.add('is-nowrap');
+      var lateness = appendCell(row, record.lateness);
+      lateness.dataset.label = 'How late';
+      notReturnedBody.appendChild(row);
     });
   }
 
@@ -347,7 +545,7 @@ document.addEventListener('DOMContentLoaded', function () {
     body.replaceChildren();
     var row = document.createElement('tr');
     var cell = appendCell(row, error.message || 'Unable to load borrowing records.');
-    cell.colSpan = 11;
+    cell.colSpan = 13;
     cell.className = 'iskolend-record-state is-error';
     body.appendChild(row);
     if (userAction) window.notify.error('Records could not be loaded', error.message || 'Unable to load borrowing records.');
@@ -355,7 +553,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
   function loadRecords(userAction) {
     var requestNumber = ++latestRequest;
-    body.innerHTML = '<tr><td colspan="11" class="iskolend-record-state">Loading records…</td></tr>';
+    body.innerHTML = '<tr><td colspan="13" class="iskolend-record-state">Loading records…</td></tr>';
     return fetch(filteredUrl(false)).then(function (response) {
       return response.json().then(function (payload) {
         if (!response.ok) throw new Error(payload.error || 'Unable to load borrowing records.');
@@ -364,6 +562,15 @@ document.addEventListener('DOMContentLoaded', function () {
     }).then(function (payload) {
       if (requestNumber !== latestRequest) return;
       records = payload.records || [];
+      notReturnedRecords = payload.not_returned || [];
+      window.returnDeadline = payload.return_deadline_time || '21:00';
+      document.getElementById('borrowedTodayCount').textContent = payload.summary.borrowed_today;
+      document.getElementById('returnedTodayCount').textContent = payload.summary.returned_today;
+      document.getElementById('notReturnedCount').textContent = payload.summary.not_returned;
+      document.getElementById('notReturnedSummary').classList.toggle('is-danger', Number(payload.summary.not_returned) > 0);
+      document.getElementById('notReturnedTitle').textContent = 'Not yet returned (' + payload.summary.not_returned + ')';
+      document.querySelector('#notReturnedSummary .iskolend-view-list-link').hidden = Number(payload.summary.not_returned) === 0;
+      renderNotReturned();
       page = Number(payload.page) || 1;
       pageCount = Number(payload.page_count) || 1;
       renderRows();
@@ -372,7 +579,15 @@ document.addEventListener('DOMContentLoaded', function () {
       document.getElementById('recordsPrevious').disabled = page <= 1;
       document.getElementById('recordsNext').disabled = page >= pageCount;
     }).catch(function (error) {
-      if (requestNumber === latestRequest) showLoadError(error, userAction);
+      if (requestNumber === latestRequest) {
+        showLoadError(error, userAction);
+        notReturnedBody.replaceChildren();
+        var errorRow = document.createElement('tr');
+        var errorCell = appendCell(errorRow, error.message || 'Unable to load overdue items.');
+        errorCell.colSpan = 7;
+        errorCell.className = 'iskolend-record-state is-error';
+        notReturnedBody.appendChild(errorRow);
+      }
     });
   }
 
@@ -413,6 +628,7 @@ document.addEventListener('DOMContentLoaded', function () {
         window.notify.info('No records to export', 'There are no matching records to export.');
         return;
       }
+      window.returnDeadline = payload.return_deadline_time || window.returnDeadline;
       var rows = payload.records.map(function (record) {
         return [
           record.student_no,
@@ -422,9 +638,10 @@ document.addEventListener('DOMContentLoaded', function () {
           record.item_name,
           String(record.quantity),
           formatDate(record.date_borrowed, true),
-          formatDate(record.due_date, false),
+          formatDueDate(record.due_date),
           formatDate(record.date_returned, true),
           record.condition_on_return || '—',
+          record.overdue ? record.days_late : (record.returned_late ? 'Returned late' : '—'),
           statusLabel(record.record_status)
         ];
       });
@@ -436,18 +653,83 @@ document.addEventListener('DOMContentLoaded', function () {
           ' to ' + (document.getElementById('recordsTo').value || 'Any date'),
         columns: [
           'Student number', 'Name', 'Program', 'Year and section', 'Item', 'Quantity',
-          'Date borrowed', 'Due date', 'Date returned', 'Condition', 'Status'
+          'Date borrowed', 'Due date', 'Date returned', 'Condition', 'Days late', 'Status'
         ],
         rows: rows,
+        columnStyles: {
+          0: { cellWidth: 23 },
+          1: { cellWidth: 30 },
+          2: { cellWidth: 19 },
+          3: { cellWidth: 20 },
+          4: { cellWidth: 27 },
+          5: { cellWidth: 12 },
+          6: { cellWidth: 27 },
+          7: { cellWidth: 25 },
+          8: { cellWidth: 27 },
+          9: { cellWidth: 18 },
+          10: { cellWidth: 14 },
+          11: { cellWidth: 18 }
+        },
+        horizontalPageBreak: true,
+        horizontalPageBreakRepeat: [0, 1],
         filename: 'iskolend-records.pdf',
-        orientation: 'landscape'
+        orientation: 'portrait'
       });
     }).catch(function (error) {
       window.notify.error('PDF export failed', error.message || 'Unable to prepare the PDF.');
     });
   });
 
+  document.getElementById('notReturnedSummary').addEventListener('click', function (event) {
+    if (event.target.closest('.iskolend-view-list-link')) return;
+    document.getElementById('recordsStatus').value = 'overdue';
+    filterChanged();
+  });
+  document.querySelector('#notReturnedSummary .iskolend-view-list-link').addEventListener('click', function (event) {
+    event.preventDefault();
+    event.stopPropagation();
+    var reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    document.getElementById('notReturnedPanel').scrollIntoView({
+      behavior: reducedMotion ? 'auto' : 'smooth',
+      block: 'start'
+    });
+  });
+  document.getElementById('exportNotReturnedPdf').addEventListener('click', function () {
+    if (!notReturnedRecords.length) {
+      window.notify.info('No overdue items', 'There are no items to include in the not-returned list.');
+      return;
+    }
+    window.exportTablePdf({
+      title: 'ISKOLEND Not Yet Returned Items',
+      subtitle: 'Overdue items as of ' + new Date().toLocaleString(),
+      columns: ['Student number', 'Name', 'Program', 'Year and section', 'Contact number', 'Item', 'Date borrowed', 'How late'],
+      rows: notReturnedRecords.map(function (record) {
+        return [
+          record.student_no, record.full_name, record.program,
+          [record.year_level, record.section].filter(Boolean).join(' / '),
+          record.contact_number, record.item_name, formatDate(record.date_borrowed, true), record.lateness
+        ];
+      }),
+      filename: 'iskolend-not-returned.pdf',
+      orientation: 'portrait',
+      columnStyles: {
+        0: { cellWidth: 22 },
+        1: { cellWidth: 28 },
+        2: { cellWidth: 30 },
+        3: { cellWidth: 23 },
+        4: { cellWidth: 35 },
+        5: { cellWidth: 29 },
+        6: { cellWidth: 23 }
+      }
+    }).catch(function (error) {
+      window.notify.error('PDF export failed', error.message || 'Unable to prepare the PDF.');
+    });
+  });
+
   loadRecords(false);
+  window.setInterval(function () {
+    if (!document.hidden) loadRecords(false);
+  }, 15000);
 });
 </script>
 <?php include __DIR__ . '/../../includes/footer.php'; ?>

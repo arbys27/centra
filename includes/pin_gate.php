@@ -65,8 +65,9 @@ function require_pin(string $area): void
     header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
     header('Pragma: no-cache');
     $key = 'pin_unlocked_' . $area;
+    $pin_session_timeout = 1800; // 30 minutes
     $last_activity = (int)($_SESSION[$key] ?? 0);
-    if ($last_activity > 0 && $last_activity + 600 >= time()) {
+    if ($last_activity > 0 && $last_activity + $pin_session_timeout >= time()) {
         $_SESSION[$key] = time();
         return;
     }

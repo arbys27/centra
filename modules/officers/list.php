@@ -64,10 +64,14 @@ include '../../includes/header.php';
 </div>
 
 <div class="card">
-  <h2>CSC Officers (<?php echo $res->num_rows; ?>)</h2>
+  <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+    <h2 style="margin:0;">CSC Officers (<?php echo $res->num_rows; ?>)</h2>
+    <button class="btn btn-outline" type="button" id="exportOfficersPdf">Export PDF</button>
+  </div>
   <div class="table-wrap">
   <table>
     <tr><th>Student Number</th><th>Name</th><th>Position</th><th>Birthday</th><th>Registered</th></tr>
+    <?php $officer_export_rows = []; ?>
     <?php while ($row = $res->fetch_assoc()): ?>
     <tr>
       <td><?php echo htmlspecialchars($row['officer_id']); ?></td>
@@ -76,9 +80,42 @@ include '../../includes/header.php';
       <td><?php echo !empty($row['birthday']) ? date('M d, Y', strtotime($row['birthday'])) : '—'; ?></td>
       <td><?php echo date('M d, Y', strtotime($row['date_registered'])); ?></td>
     </tr>
+    <?php
+      $officer_export_rows[] = [
+          $row['officer_id'],
+          $row['full_name'],
+          $row['position'],
+          !empty($row['birthday']) ? date('M d, Y', strtotime($row['birthday'])) : '—',
+          date('M d, Y', strtotime($row['date_registered'])),
+      ];
+    ?>
     <?php endwhile; ?>
   </table>
   </div>
 </div>
+
+<script src="<?php echo $base; ?>assets/vendor/jspdf/jspdf.umd.min.js"></script>
+<script src="<?php echo $base; ?>assets/vendor/jspdf/jspdf.plugin.autotable.min.js"></script>
+<script src="<?php echo $base; ?>assets/js/pdf-export.js"></script>
+<script>
+document.getElementById('exportOfficersPdf').addEventListener('click', function () {
+  window.exportTablePdf({
+    title: 'CSC Officers',
+    columns: ['Student Number', 'Name', 'Position', 'Birthday', 'Date Registered'],
+    rows: <?php echo json_encode($officer_export_rows, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE); ?>,
+    filename: 'csc-officers.pdf',
+    orientation: 'portrait',
+    columnStyles: {
+      0: { cellWidth: 30 },
+      1: { cellWidth: 38 },
+      2: { cellWidth: 43 },
+      3: { cellWidth: 31 },
+      4: { cellWidth: 31 }
+    }
+  }).catch(function (error) {
+    window.notify.error('PDF export failed', error.message || 'Unable to prepare the PDF.');
+  });
+});
+</script>
 
 <?php include '../../includes/footer.php'; ?>

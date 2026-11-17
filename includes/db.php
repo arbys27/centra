@@ -210,10 +210,6 @@ function ensure_iskolend_schema(PDO $pdo): void
         $pdo->exec('ALTER TABLE iskolend_items ADD COLUMN description TEXT NULL AFTER image_path');
         $item_columns[] = 'description';
     }
-    if (!in_array('borrow_days', $item_columns, true)) {
-        $pdo->exec('ALTER TABLE iskolend_items ADD COLUMN borrow_days INT NOT NULL DEFAULT 3 AFTER available_qty');
-    }
-
     $pdo->exec(
         "UPDATE iskolend_items i
          JOIN item_categories c ON c.category_name = CASE
@@ -261,30 +257,22 @@ function ensure_iskolend_schema(PDO $pdo): void
         $pdo->exec("ALTER TABLE iskolend_borrow MODIFY COLUMN `{$column_name}` {$column_type} NULL DEFAULT NULL");
     }
     $pdo->exec(
-        "UPDATE iskolend_borrow b
-         LEFT JOIN iskolend_items i ON i.id = b.item_id
-         SET b.due_date = DATE_ADD(DATE(b.date_borrowed), INTERVAL COALESCE(i.borrow_days, 7) DAY)
-         WHERE b.due_date IS NULL"
-    );
-    $pdo->exec('UPDATE iskolend_items SET borrow_days = 3 WHERE borrow_days NOT IN (2, 3)');
-
-    $pdo->exec(
         "INSERT IGNORE INTO app_settings (setting_key, setting_value)
-         VALUES ('MAX_ACTIVE_BORROWS', '3')"
+         VALUES ('MAX_ACTIVE_BORROWS', '1'), ('RETURN_DEADLINE_TIME', '21:00')"
     );
     $migration = $pdo->prepare(
         "SELECT setting_value FROM app_settings
-         WHERE setting_key = 'ISKOLEND_UNIT_LIMIT_MIGRATION'"
+         WHERE setting_key = 'ISKOLEND_SINGLE_UNIT_MIGRATION'"
     );
     $migration->execute();
     if ($migration->fetchColumn() === false) {
         $pdo->exec(
-            "UPDATE app_settings SET setting_value = '3'
-             WHERE setting_key = 'MAX_ACTIVE_BORROWS' AND setting_value = '1'"
+            "UPDATE app_settings SET setting_value = '1'
+             WHERE setting_key = 'MAX_ACTIVE_BORROWS'"
         );
         $pdo->exec(
             "INSERT IGNORE INTO app_settings (setting_key, setting_value)
-             VALUES ('ISKOLEND_UNIT_LIMIT_MIGRATION', '1')"
+             VALUES ('ISKOLEND_SINGLE_UNIT_MIGRATION', '1')"
         );
     }
     $pdo->exec("DELETE FROM app_settings WHERE setting_key = 'MAX_BORROW_QTY'");
@@ -303,12 +291,80 @@ function get_iskolend_unit_limit(PDO $pdo): int
     return (int)$value;
 }
 
+function get_iskolend_return_deadline(PDO $pdo): string
+{
+    $statement = $pdo->prepare(
+        "SELECT setting_value FROM app_settings WHERE setting_key = 'RETURN_DEADLINE_TIME'"
+    );
+    $statement->execute();
+    $value = $statement->fetchColumn();
+    if (!is_string($value) || !preg_match('/^(?:[01]\d|2[0-3]):[0-5]\d$/', $value)) {
+        throw new RuntimeException('The ISKOLEND return deadline setting is missing or invalid.');
+    }
+    return $value;
+}
+
+function iskolend_overdue_sql(string $alias = 'b'): string
+{
+    if (!preg_match('/^[a-zA-Z_][a-zA-Z0-9_]*$/', $alias)) {
+        throw new InvalidArgumentException('Invalid ISKOLEND SQL table alias.');
+    }
+    return "({$alias}.status = 'Borrowed' AND {$alias}.date_returned IS NULL
+        AND {$alias}.due_date IS NOT NULL
+        AND ({$alias}.due_date < CURRENT_DATE()
+             OR ({$alias}.due_date = CURRENT_DATE() AND CURRENT_TIME() >
+                 CAST(COALESCE((SELECT setting_value FROM app_settings
+                                WHERE setting_key = 'RETURN_DEADLINE_TIME' LIMIT 1), '21:00') AS TIME))))";
+}
+
+function iskolend_is_overdue(
+    array $record,
+    ?DateTimeImmutable $now = null,
+    ?string $deadline = null
+): bool {
+    if (($record['status'] ?? 'Borrowed') !== 'Borrowed' || !empty($record['date_returned']) ||
+        empty($record['due_date'])) {
+        return false;
+    }
+    $timezone = new DateTimeZone('Asia/Manila');
+    $now = $now ?? new DateTimeImmutable('now', $timezone);
+    $deadline = $deadline ?? get_iskolend_return_deadline(get_pdo_connection());
+    $due_date = new DateTimeImmutable((string)$record['due_date'], $timezone);
+    return $due_date->format('Y-m-d') < $now->format('Y-m-d') ||
+        ($due_date->format('Y-m-d') === $now->format('Y-m-d') &&
+         $now->format('H:i:s') > $deadline . ':00');
+}
+
+function iskolend_days_late_sql(string $alias = 'b'): string
+{
+    if (!preg_match('/^[a-zA-Z_][a-zA-Z0-9_]*$/', $alias)) {
+        throw new InvalidArgumentException('Invalid ISKOLEND SQL table alias.');
+    }
+    $overdue = iskolend_overdue_sql($alias);
+    return "(CASE WHEN {$overdue} THEN GREATEST(0, DATEDIFF(CURRENT_DATE(), {$alias}.due_date)) ELSE 0 END)";
+}
+
+function iskolend_returned_late_sql(string $alias = 'b'): string
+{
+    if (!preg_match('/^[a-zA-Z_][a-zA-Z0-9_]*$/', $alias)) {
+        throw new InvalidArgumentException('Invalid ISKOLEND SQL table alias.');
+    }
+    return "({$alias}.date_returned IS NOT NULL AND {$alias}.due_date IS NOT NULL
+        AND {$alias}.date_returned > TIMESTAMP({$alias}.due_date,
+            CAST(COALESCE((SELECT setting_value FROM app_settings
+                           WHERE setting_key = 'RETURN_DEADLINE_TIME' LIMIT 1), '21:00') AS TIME)))";
+}
+
 function get_active_iskolend_borrowings(PDO $pdo, string $student_number): array
 {
+    $overdue = iskolend_overdue_sql('b');
+    $days_late = iskolend_days_late_sql('b');
+    $deadline = get_iskolend_return_deadline($pdo);
     $statement = $pdo->prepare(
         "SELECT b.id, b.item_name,
                 COALESCE(b.quantity, b.qty_borrowed, 1) AS quantity,
-                b.date_borrowed, b.due_date, (b.due_date < CURDATE()) AS overdue,
+                b.date_borrowed, b.due_date, {$overdue} AS overdue,
+                {$days_late} AS days_late,
                 i.image_path
          FROM iskolend_borrow b
          LEFT JOIN iskolend_items i ON i.id = b.item_id
@@ -320,6 +376,8 @@ function get_active_iskolend_borrowings(PDO $pdo, string $student_number): array
     foreach ($borrowings as &$borrowing) {
         $borrowing['quantity'] = (int)$borrowing['quantity'];
         $borrowing['overdue'] = (bool)$borrowing['overdue'];
+        $borrowing['days_late'] = (int)$borrowing['days_late'];
+        $borrowing['return_deadline_time'] = $deadline;
     }
     unset($borrowing);
     return $borrowings;

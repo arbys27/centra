@@ -157,7 +157,7 @@ include __DIR__ . '/includes/header.php';
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10.5" width="16" height="10" rx="2.5"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></svg>
     </div>
     <h2><?php echo $pin_exists ? 'Unlock ' . htmlspecialchars(ucfirst($area)) : 'Create your PIN'; ?></h2>
-    <p class="pin-sub"><?php echo $pin_exists ? 'Enter your six-digit PIN. Access expires after 10 minutes of inactivity or when you leave this section.' : 'No PIN exists yet. Choose a six-digit PIN to protect this area.'; ?></p>
+    <p class="pin-sub"><?php echo $pin_exists ? 'Enter your six-digit PIN. Access expires after 30 minutes of inactivity or when you leave this section.' : 'No PIN exists yet. Choose a six-digit PIN to protect this area.'; ?></p>
 
     <?php if ($error): ?><div class="alert alert-error" role="alert"><?php echo htmlspecialchars($error); ?></div><?php endif; ?>
     <?php if ($success): ?><div class="alert alert-success" role="status"><?php echo htmlspecialchars($success); ?></div><?php endif; ?>

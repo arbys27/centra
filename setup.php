@@ -29,7 +29,12 @@ if ($already && $already->num_rows > 0) {
 <head><title>14th Central Student Council - PUP Binan Campus Setup</title>
 <style>body{font-family:Arial,sans-serif;background:#f4f6f8;display:flex;height:100vh;align-items:center;justify-content:center;}
 .box{background:#fff;padding:30px 40px;border-radius:10px;box-shadow:0 2px 10px rgba(0,0,0,.1);max-width:480px;}
-a{color:#7a1f2b;}</style></head>
+a{color:#7a1f2b;}</style>
+<link rel="icon" type="image/x-icon" href="<?php echo $base; ?>assets/img/favicon.ico?v=2">
+<link rel="icon" type="image/png" sizes="32x32" href="<?php echo $base; ?>assets/img/favicon-32x32.png?v=2">
+<link rel="icon" type="image/png" sizes="16x16" href="<?php echo $base; ?>assets/img/favicon-16x16.png?v=2">
+<link rel="apple-touch-icon" href="<?php echo $base; ?>assets/img/apple-touch-icon.png?v=2">
+</head>
 <body>
 <div class="box">
 <h2>14th Central Student Council Setup</h2>

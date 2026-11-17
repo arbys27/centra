@@ -87,6 +87,9 @@ $borrowStatus = one($conn, "SELECT COALESCE(SUM(CASE WHEN status='Borrowed' AND 
 $currently_borrowing_students = (int) one($conn, "SELECT COUNT(DISTINCT student_no) c
     FROM iskolend_borrow WHERE status='Borrowed' AND date_returned IS NULL")['c'];
 $returned_transactions = (int) one($conn, "SELECT COUNT(*) c FROM iskolend_borrow WHERE status='Returned'")['c'];
+$overdue_expression = iskolend_overdue_sql('b');
+$overdue_units = (int) one($conn, "SELECT COALESCE(SUM(COALESCE(b.quantity, b.qty_borrowed, 1)),0) c
+    FROM iskolend_borrow b WHERE {$overdue_expression}")['c'];
 $returnRate = $iskolend_count > 0 ? ($returned_transactions / $iskolend_count) * 100 : 0;
 
 /* ---------- attendance ---------- */
@@ -124,6 +127,49 @@ $chartData = [
     'attHours'    => array_map(function ($a) { return round((float)$a, 1); }, array_column($attendSummary, 'hours')),
     'attDayVals'  => $attDayVals,
 ];
+$analytics_export_sections = [
+    'overview' => [
+        ['Registered Students', number_format($students_count)],
+        ['Printan Transactions', number_format($printan_count)],
+        ['Printan Income', 'PHP ' . number_format($printan_income, 2)],
+        ['Pages Printed', number_format($printan_pages)],
+        ['ISKOLEND Transactions', number_format($iskolend_count)],
+        ['Officer Attendance Logs', number_format($attendance_count)],
+    ],
+    'printan' => [
+        ['Transactions', number_format($printan_count)],
+        ['Pages Printed', number_format($printan_pages)],
+        ['Income Collected', 'PHP ' . number_format($printan_income, 2)],
+        ['Unique Students', number_format((int) one($conn, "SELECT COUNT(DISTINCT student_no) c FROM printan_records")['c'])],
+        ['This Month Transactions', number_format((int)$printanMonth['transactions'])],
+        ['This Month Pages', number_format((int)$printanMonth['pages'])],
+        ['This Month Income', 'PHP ' . number_format((float)$printanMonth['income'], 2)],
+        ['Colored Transactions', number_format((int)$printanType['colored'])],
+        ['Black and White Transactions', number_format((int)$printanType['bw'])],
+    ],
+    'iskolend' => [
+        ['Borrow Transactions', number_format($iskolend_count)],
+        ['Units Currently Borrowed', number_format((int)$borrowStatus['out_now'])],
+        ['Units Returned', number_format((int)$borrowStatus['returned'])],
+        ['Overdue Units', number_format($overdue_units)],
+        ['Students Currently Borrowing', number_format($currently_borrowing_students)],
+        ['Returned Transactions', number_format($returned_transactions)],
+        ['Return Rate', number_format($returnRate, 1) . '%'],
+    ],
+    'attendance' => [
+        ['Officer', 'Days Logged', 'Hours'],
+    ],
+];
+foreach ($topItems as $item) {
+    $analytics_export_sections['iskolend'][] = ['Top Borrowed Item: ' . $item['item_name'], number_format((int)$item['total'])];
+}
+foreach ($attendSummary as $officer) {
+    $analytics_export_sections['attendance'][] = [
+        $officer['full_name'],
+        number_format((int)$officer['days_logged']),
+        number_format((float)$officer['hours'], 1),
+    ];
+}
 
 include '../../includes/header.php';
 ?>
@@ -142,6 +188,8 @@ include '../../includes/header.php';
   .an-btn { background:#fff; color:var(--g900); border:0; border-radius:12px; padding:12px 20px; font-weight:600;
             cursor:pointer; font-size:.9rem; transition:transform .15s, box-shadow .15s; }
   .an-btn:hover { transform:translateY(-2px); box-shadow:0 8px 20px rgba(0,0,0,.25); }
+  .an-export-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; }
+  .an-export-actions .an-btn { padding:10px 12px; }
 
   .an-grid { display:grid; gap:18px; margin-top:20px; }
   .an-kpis { grid-template-columns:repeat(4,1fr); }
@@ -196,7 +244,13 @@ include '../../includes/header.php';
       <h2>Services Analytics</h2>
       <p>Consolidated data across all CSC service modules — use it for your accomplishment report or State of the Student Council address.</p>
     </div>
-    <button class="an-btn" type="button" id="exportSummaryPdf">⬇ Export Summary as PDF</button>
+    <div class="an-export-actions">
+      <button class="an-btn" type="button" data-analytics-export="overview">Export Overview</button>
+      <button class="an-btn" type="button" data-analytics-export="printan">Export Printan</button>
+      <button class="an-btn" type="button" data-analytics-export="iskolend">Export ISKOLEND</button>
+      <button class="an-btn" type="button" data-analytics-export="attendance">Export Attendance</button>
+      <button class="an-btn" type="button" id="exportSummaryPdf">Export Full Report</button>
+    </div>
   </div>
 
   <!-- KPIs -->
@@ -230,6 +284,7 @@ include '../../includes/header.php';
       <div class="num"><?php echo number_format($iskolend_count); ?></div>
       <span class="an-badge flat"><?php echo number_format($returnRate, 0); ?>% returned</span>
       <span class="an-badge flat"><?php echo number_format($currently_borrowing_students); ?> students currently borrowing</span>
+      <span class="an-badge <?php echo $overdue_units > 0 ? 'down' : 'flat'; ?>"><?php echo number_format($overdue_units); ?> overdue items right now</span>
     </div>
   </div>
 
@@ -326,11 +381,19 @@ include '../../includes/header.php';
 <script src="<?php echo $base; ?>assets/js/pdf-export.js"></script>
 <script>
 const D = <?php echo json_encode($chartData, JSON_NUMERIC_CHECK | JSON_HEX_TAG | JSON_HEX_AMP); ?>;
+const ANALYTICS_EXPORT_SECTIONS = <?php echo json_encode($analytics_export_sections, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE); ?>;
 
 const G = { 900:'#111827', 700:'#374151', 600:'#4b5563', 500:'#6b7280', 400:'#9ca3af', 300:'#d1d5db', 200:'#e5e7eb', 100:'#f3f4f6' };
 
-Chart.defaults.font.family = "'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif";
-Chart.defaults.color = G[500];
+Chart.defaults.font.family = 'Arial, Helvetica, sans-serif';
+Chart.defaults.font.size = 11;
+Chart.defaults.color = '#000000';
+Chart.defaults.scale.ticks.color = '#000000';
+Chart.defaults.scale.ticks.font = { family: 'Arial, Helvetica, sans-serif', size: 11 };
+Chart.defaults.plugins.title.color = '#000000';
+Chart.defaults.plugins.title.font = { family: 'Arial, Helvetica, sans-serif', size: 11 };
+Chart.defaults.plugins.legend.labels.color = '#000000';
+Chart.defaults.plugins.legend.labels.font = { family: 'Arial, Helvetica, sans-serif', size: 11 };
 Chart.defaults.plugins.legend.labels.usePointStyle = true;
 Chart.defaults.plugins.legend.labels.boxWidth = 8;
 Chart.defaults.plugins.tooltip.backgroundColor = G[900];
@@ -433,35 +496,95 @@ function emptyNote(id, msg) {
   });
 })();
 
-/* PDF export */
-document.getElementById('exportSummaryPdf').addEventListener('click', function () {
-  exportTablePdf({
-    title: 'CSC Accomplishment Summary',
-    subtitle: 'Generated <?php echo date('M d, Y g:i A'); ?>',
-    columns: ['Area', 'Metric', 'Value'],
-    rows: [
-      ['Overview', 'Registered Students', '<?php echo $students_count; ?>'],
-      ['Overview', 'ISKOLEND Transactions', '<?php echo $iskolend_count; ?>'],
-      ['Printan ng Bayan', 'Transactions', '<?php echo $printan_count; ?>'],
-      ['Printan ng Bayan', 'Pages Printed', '<?php echo $printan_pages; ?>'],
-      ['Printan ng Bayan', 'Revenue Collected', 'PHP <?php echo number_format($printan_income, 2); ?>'],
-      ['Printan ng Bayan — This Month', 'Transactions', '<?php echo (int)$printanMonth['transactions']; ?>'],
-      ['Printan ng Bayan — This Month', 'Pages Printed', '<?php echo (int)$printanMonth['pages']; ?>'],
-      ['Printan ng Bayan — This Month', 'Income Collected', 'PHP <?php echo number_format((float)$printanMonth['income'], 2); ?>'],
-      ['ISKOLEND', 'Units Currently Borrowed', '<?php echo (int)$borrowStatus['out_now']; ?>'],
-      ['ISKOLEND', 'Units Returned', '<?php echo (int)$borrowStatus['returned']; ?>'],
-      ['ISKOLEND', 'Students Currently Borrowing', '<?php echo $currently_borrowing_students; ?>'],
-      ['Officer Attendance', 'Total Logs', '<?php echo $attendance_count; ?>']
-    ],
-    filename: 'csc-accomplishment-summary.pdf',
-    orientation: 'portrait'
-  }).catch(function (error) {
-    if (window.notify) {
-      notify.error('PDF export failed', error.message || 'Unable to prepare the PDF.');
-    } else {
-      console.error(error);
-    }
+function analyticsChartImage(chartId) {
+  var chart = Chart.getChart(chartId);
+  if (!chart) return Promise.resolve(null);
+  return new Promise(function (resolve, reject) {
+    var image = new Image();
+    image.onload = function () {
+      var canvas = document.createElement('canvas');
+      canvas.width = image.naturalWidth;
+      canvas.height = image.naturalHeight;
+      var context = canvas.getContext('2d');
+      if (!context) {
+        reject(new Error('Could not prepare a chart image for the PDF.'));
+        return;
+      }
+      context.fillStyle = '#ffffff';
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      context.drawImage(image, 0, 0);
+      resolve(canvas.toDataURL('image/png'));
+    };
+    image.onerror = function () { reject(new Error('Could not render an analytics chart for the PDF.')); };
+    image.src = chart.toBase64Image('image/png', 1);
   });
+}
+
+var analyticsChartTitles = {
+  chMonthly: 'Printan income and pages: last 6 months',
+  chType: 'Printan transaction types',
+  chDaily: 'Printan daily activity: last 14 days',
+  chBorrow: 'ISKOLEND units borrowed and returned',
+  chTop: 'Top borrowed items',
+  chAttDay: 'Attendance activity: last 14 days'
+};
+var analyticsSectionCharts = {
+  overview: [],
+  printan: ['chMonthly', 'chType', 'chDaily'],
+  iskolend: ['chBorrow', 'chTop'],
+  attendance: ['chAttDay']
+};
+
+function exportAnalyticsSection(section) {
+  var isFullReport = section === 'full';
+  var rows;
+  var columns;
+  var chartIds;
+  if (isFullReport) {
+    columns = ['Section', 'Metric', 'Value'];
+    rows = [];
+    Object.keys(ANALYTICS_EXPORT_SECTIONS).forEach(function (sectionName) {
+      ANALYTICS_EXPORT_SECTIONS[sectionName].forEach(function (row, index) {
+        if (sectionName === 'attendance' && index === 0) return;
+        rows.push([
+          sectionName.charAt(0).toUpperCase() + sectionName.slice(1),
+          row[0],
+          sectionName === 'attendance' ? 'Days: ' + row[1] + ' · Hours: ' + row[2] : row[1]
+        ]);
+      });
+    });
+    chartIds = analyticsSectionCharts.printan.concat(analyticsSectionCharts.iskolend, analyticsSectionCharts.attendance);
+  } else {
+    rows = ANALYTICS_EXPORT_SECTIONS[section] || [];
+    columns = section === 'attendance' ? ['Officer', 'Days Logged', 'Hours'] : ['Metric', 'Value'];
+    chartIds = analyticsSectionCharts[section] || [];
+  }
+  return Promise.all(chartIds.map(function (chartId) {
+    return analyticsChartImage(chartId).then(function (data) {
+      return data ? { data: data, title: analyticsChartTitles[chartId] } : null;
+    });
+  })).then(function (images) {
+    return window.exportTablePdf({
+      title: isFullReport ? 'CSC Analytics and Reports — Full Report' : 'CSC Analytics — ' + section.charAt(0).toUpperCase() + section.slice(1),
+      subtitle: 'Generated <?php echo date('M d, Y g:i A'); ?>',
+      columns: columns,
+      rows: rows,
+      images: images.filter(Boolean),
+      filename: isFullReport ? 'csc-analytics-full-report.pdf' : 'csc-analytics-' + section + '.pdf',
+      orientation: 'portrait'
+    });
+  }).catch(function (error) {
+    window.notify.error('PDF export failed', error.message || 'Unable to prepare the PDF.');
+  });
+}
+
+document.querySelectorAll('[data-analytics-export]').forEach(function (button) {
+  button.addEventListener('click', function () {
+    exportAnalyticsSection(button.dataset.analyticsExport);
+  });
+});
+document.getElementById('exportSummaryPdf').addEventListener('click', function () {
+  exportAnalyticsSection('full');
 });
 </script>
 

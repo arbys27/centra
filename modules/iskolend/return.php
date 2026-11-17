@@ -257,6 +257,7 @@ document.addEventListener('DOMContentLoaded', function () {
       var due = appendText(detail, 'p', 'mb-2', 'Due: ' + row.due_date);
       if (row.overdue) {
         due.classList.add('text-danger');
+        appendText(detail, 'p', 'text-danger mb-1', row.lateness);
         var badge = appendText(detail, 'span', 'badge badge-red', 'Overdue');
         badge.setAttribute('role', 'status');
       }
@@ -402,6 +403,13 @@ document.addEventListener('DOMContentLoaded', function () {
         return loadBorrowings(activeStudentNo);
       });
   });
+
+  var studentNo = new URLSearchParams(window.location.search).get('student_no');
+  if (studentNo) {
+    var studentScan = document.getElementById('studentScan');
+    studentScan.value = studentNo;
+    studentScan.dispatchEvent(new Event('input', { bubbles: true }));
+  }
 });
 </script>
 <?php include '../../includes/footer.php'; ?>

@@ -16,9 +16,9 @@ $respond = static function (string $message, bool $success, int $status = 422, a
     $_SESSION['notification_flash'] = [
         'type' => $success ? 'success' : 'error',
         'title' => $success ? 'Borrow recorded' : 'Borrow failed',
-        'detail' => $success && isset($extra['student_name'], $extra['item_name'], $extra['quantity'], $extra['due_date'])
-            ? $extra['student_name'] . ' · ' . $extra['item_name'] . ' × ' . $extra['quantity'] .
-                ' · due ' . date('M j', strtotime($extra['due_date']))
+        'detail' => $success && isset($extra['student_name'], $extra['item_name'], $extra['return_deadline_time'])
+            ? $extra['student_name'] . ' · ' . $extra['item_name'] . ' · return today by ' .
+                date('g:i A', strtotime($extra['return_deadline_time']))
             : $message,
     ];
     header('Location: borrow.php?' . ($success ? 'success=borrow' : 'error=' . urlencode($message)));
@@ -64,21 +64,17 @@ try {
         $respond('This student is blacklisted and cannot borrow CSC items.', false, 403);
     }
 
-    $limit = get_iskolend_unit_limit($pdo);
-    $active_borrowings = get_active_iskolend_borrowings($pdo, $student_no);
-    $borrowed_units = get_iskolend_borrowed_units($active_borrowings);
-    $remaining = max(0, $limit - $borrowed_units);
-    if ($quantity > $remaining) {
+    $timezone = new DateTimeZone('Asia/Manila');
+    $now = new DateTimeImmutable('now', $timezone);
+    $deadline = get_iskolend_return_deadline($pdo);
+    if ($now->format('H:i:s') > $deadline . ':00') {
         $pdo->rollBack();
-        $message = $remaining === 0
-            ? 'Limit reached (' . $borrowed_units . ' of ' . $limit . '). Return an item before borrowing again.'
-            : 'This student already has ' . $borrowed_units . ' of ' . $limit .
-                ' items out and can borrow ' . $remaining . ' more.';
-        $respond($message, false, 422);
+        $respond('Borrowing is closed for today. The office closes at ' .
+            date('g:i A', strtotime($deadline)), false, 422);
     }
 
     $item_query = $pdo->prepare(
-        'SELECT id, item_name, available_qty, borrow_days FROM iskolend_items WHERE id = ? FOR UPDATE'
+        'SELECT id, item_name, available_qty FROM iskolend_items WHERE id = ? FOR UPDATE'
     );
     $item_query->execute([$item_id]);
     $item = $item_query->fetch();
@@ -86,14 +82,58 @@ try {
         $pdo->rollBack();
         $respond('The selected item no longer exists.', false, 404);
     }
+
+    $limit = get_iskolend_unit_limit($pdo);
+    $count_query = $pdo->prepare(
+        "SELECT COALESCE(SUM(COALESCE(quantity, qty_borrowed, 1)), 0)
+         FROM iskolend_borrow
+         WHERE student_no = ? AND status = 'Borrowed' AND date_returned IS NULL"
+    );
+    $count_query->execute([$student_no]);
+    $borrowed_units = (int)$count_query->fetchColumn();
+    if ($borrowed_units + $quantity > $limit) {
+        $existing_query = $pdo->prepare(
+            "SELECT item_name, date_borrowed, due_date
+             FROM iskolend_borrow
+             WHERE student_no = ? AND status = 'Borrowed' AND date_returned IS NULL
+             ORDER BY date_borrowed ASC, id ASC LIMIT 1"
+        );
+        $existing_query->execute([$student_no]);
+        $existing = $existing_query->fetch();
+        $pdo->rollBack();
+        if ($existing !== false) {
+            $due_date = new DateTimeImmutable((string)$existing['due_date'], $timezone);
+            $overdue = iskolend_is_overdue([
+                'status' => 'Borrowed',
+                'date_returned' => null,
+                'due_date' => $existing['due_date'],
+            ], $now, $deadline);
+            if ($overdue) {
+                $late_since = $due_date->format('Y-m-d') === $now->format('Y-m-d')
+                    ? 'overdue since ' . date('g:i A', strtotime($deadline)) . ' today'
+                    : 'overdue since ' . $due_date->format('M j');
+                $details = $late_since;
+            } else {
+                $borrowed_date = new DateTimeImmutable((string)$existing['date_borrowed'], $timezone);
+                $details = 'borrowed ' . $borrowed_date->format('M j') . ', due ' .
+                    ($due_date->format('Y-m-d') === $now->format('Y-m-d')
+                        ? 'today ' . date('g:i A', strtotime($deadline))
+                        : $due_date->format('M j') . ' ' . date('g:i A', strtotime($deadline)));
+            }
+            $message = $student['full_name'] . ' still has ' . $existing['item_name'] . ' (' . $details .
+                '). Return it before borrowing again.';
+        } else {
+            $message = 'Limit reached (' . $borrowed_units . ' of ' . $limit . '). Return an item before borrowing again.';
+        }
+        $respond($message, false, 422);
+    }
+
     if ($quantity > (int)$item['available_qty']) {
         $pdo->rollBack();
         $respond('Only ' . max(0, (int)$item['available_qty']) . ' unit(s) are available for this item.', false, 422);
     }
 
-    $due_date = (new DateTimeImmutable('now', new DateTimeZone('Asia/Manila')))
-        ->modify('+' . max(1, (int)$item['borrow_days']) . ' days')
-        ->format('Y-m-d');
+    $due_date = $now->format('Y-m-d');
     $insert = $pdo->prepare(
         "INSERT INTO iskolend_borrow
             (student_no, full_name, program, year_level, item_id, item_name,
@@ -113,11 +153,13 @@ try {
         throw new RuntimeException('Inventory changed while processing the borrowing.');
     }
     $pdo->commit();
-    $respond('Item borrowed successfully.', true, 200, [
+    $respond('Borrow recorded: ' . $student['full_name'] . ' · ' . $item['item_name'] .
+        ' · return today by ' . date('g:i A', strtotime($deadline)), true, 200, [
         'student_name' => $student['full_name'],
         'item_name' => $item['item_name'],
         'quantity' => $quantity,
         'due_date' => $due_date,
+        'return_deadline_time' => $deadline,
         'borrowed_units' => $borrowed_units + $quantity,
         'limit' => $limit,
     ]);

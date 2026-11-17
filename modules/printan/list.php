@@ -427,7 +427,18 @@ document.addEventListener('DOMContentLoaded', function () {
         columns: ['Date / Time', 'Student Number', 'Name', 'Program', 'Year', 'Section', 'Color', 'Own Paper', 'Amount'],
         rows: rows,
         filename: 'printan-records.pdf',
-        orientation: 'portrait'
+        orientation: 'portrait',
+        columnStyles: {
+          0: { cellWidth: 25 },
+          1: { cellWidth: 25 },
+          2: { cellWidth: 29 },
+          3: { cellWidth: 23 },
+          4: { cellWidth: 14 },
+          5: { cellWidth: 17 },
+          6: { cellWidth: 16 },
+          7: { cellWidth: 22 },
+          8: { cellWidth: 20 }
+        }
       });
     }).catch(function (error) {
       window.notify.error('PDF export failed', error.message || 'Unable to prepare the PDF.');

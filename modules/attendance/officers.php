@@ -91,18 +91,6 @@ if ($method === 'GET' && $action === 'officers') {
     officers_json_response(['officers' => $officers]);
 }
 
-if ($method === 'GET' && $action === 'student') {
-    $raw_number = $_GET['student_no'] ?? '';
-    $student_number = is_string($raw_number) ? normalize_student_number($raw_number) : '';
-    if (!is_valid_student_number($student_number)) {
-        officers_json_response(['found' => false, 'error' => 'Student number must match 0000-00000-BN-0.'], 422);
-    }
-    $student = $pdo->prepare('SELECT student_no, full_name FROM students WHERE student_no = ?');
-    $student->execute([$student_number]);
-    $row = $student->fetch();
-    officers_json_response($row ? ['found' => true, 'student' => $row] : ['found' => false]);
-}
-
 if ($method === 'GET' && $action === 'events') {
     $raw_start = $_GET['start'] ?? '';
     $raw_end = $_GET['end'] ?? '';
@@ -201,52 +189,6 @@ if ($method === 'POST') {
         officers_json_response(['error' => 'Your session has expired. Refresh and unlock Officers again.'], 403);
     }
 
-    if ($action === 'officer-create' || $action === 'officer-update') {
-        $officer_id = normalize_student_number(officer_posted_string('student_no'));
-        $original_id = normalize_student_number(officer_posted_string('original_student_no'));
-        $position = officer_posted_string('position');
-        $birthday = officer_parse_date(officer_posted_string('birthday'));
-        if (!is_valid_student_number($officer_id) || $position === '' || mb_strlen($position) > 100 || $birthday === false) {
-            officers_json_response(['error' => 'Enter a valid existing student number, position, and birthday.'], 422);
-        }
-        if ($action === 'officer-update' && $officer_id !== $original_id) {
-            officers_json_response(['error' => 'An officer’s student number cannot be changed after registration.'], 422);
-        }
-        $student_query = $pdo->prepare('SELECT full_name FROM students WHERE student_no = ?');
-        $student_query->execute([$officer_id]);
-        $full_name = $student_query->fetchColumn();
-        if ($full_name === false) {
-            officers_json_response(['error' => 'That student number is not registered in Students.'], 422);
-        }
-        try {
-            if ($action === 'officer-create') {
-                $statement = $pdo->prepare(
-                    'INSERT INTO officers (officer_id, full_name, position, birthday) VALUES (?, ?, ?, ?)'
-                );
-                $statement->execute([$officer_id, $full_name, $position, $birthday]);
-            } else {
-                $statement = $pdo->prepare(
-                    'UPDATE officers SET full_name = ?, position = ?, birthday = ? WHERE officer_id = ?'
-                );
-                $statement->execute([$full_name, $position, $birthday, $original_id]);
-                if ($statement->rowCount() === 0) {
-                    $exists = $pdo->prepare('SELECT 1 FROM officers WHERE officer_id = ?');
-                    $exists->execute([$original_id]);
-                    if (!$exists->fetchColumn()) {
-                        officers_json_response(['error' => 'Officer record not found. Refresh and try again.'], 404);
-                    }
-                }
-            }
-        } catch (PDOException $exception) {
-            if ($exception->getCode() === '23000') {
-                officers_json_response(['error' => 'This student is already registered as an officer.'], 409);
-            }
-            error_log('Officer save failed: ' . $exception->getMessage());
-            officers_json_response(['error' => 'Unable to save the officer right now.'], 500);
-        }
-        officers_json_response(['success' => true, 'message' => 'Officer saved successfully.']);
-    }
-
     if (in_array($action, ['event-create', 'event-update'], true)) {
         try {
             $event = officer_parse_event_payload();
@@ -343,14 +285,13 @@ include '../../includes/header.php';
             <h2 class="mb-1">CSC Officers</h2>
             <p class="text-secondary mb-0">Officers must already be registered as students.</p>
           </div>
-          <button class="btn" type="button" id="addOfficerButton">Register Officer</button>
         </div>
         <label for="officerSearch" class="visually-hidden">Search officers</label>
         <input class="form-control mb-3" type="search" id="officerSearch" placeholder="Search student number, name, or position">
         <div class="table-wrap">
           <table class="table table-hover align-middle">
-            <thead><tr><th>Student Number</th><th>Name</th><th>Position</th><th>Actions</th></tr></thead>
-            <tbody id="officerTableBody"><tr><td colspan="4" class="text-center text-secondary">Loading officers…</td></tr></tbody>
+            <thead><tr><th>Student Number</th><th>Name</th><th>Position</th></tr></thead>
+            <tbody id="officerTableBody"><tr><td colspan="3" class="text-center text-secondary">Loading officers…</td></tr></tbody>
           </table>
         </div>
       </div>
@@ -364,36 +305,6 @@ include '../../includes/header.php';
         <div id="officerCalendar" aria-label="CSC officer event calendar"></div>
       </div>
     </section>
-  </div>
-</div>
-
-<div class="modal fade" id="officerModal" tabindex="-1" aria-labelledby="officerModalTitle" aria-hidden="true">
-  <div class="modal-dialog modal-dialog-centered">
-    <div class="modal-content">
-      <form id="officerForm">
-        <div class="modal-header">
-          <h2 class="modal-title fs-5" id="officerModalTitle">Register Officer</h2>
-          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-        </div>
-        <div class="modal-body">
-          <div class="alert alert-error d-none" id="officerFormError" role="alert"></div>
-          <input type="hidden" name="action" id="officerAction" value="officer-create">
-          <input type="hidden" name="original_student_no" id="originalOfficerNumber">
-          <label for="officerStudentNumber" class="form-label">Student Number</label>
-          <input class="form-control scan-input" id="officerStudentNumber" name="student_no" type="text" placeholder="0000-00000-BN-0" maxlength="15" autocomplete="off" required>
-          <div class="invalid-feedback" id="officerStudentNumberError">Enter a registered student number.</div>
-          <div class="form-text" id="officerStudentName">Scan or enter an existing student number to verify it.</div>
-          <label for="officerPosition" class="form-label">Position</label>
-          <input class="form-control" id="officerPosition" name="position" type="text" maxlength="100" placeholder="e.g. VP for Internal Affairs" required>
-          <label for="officerBirthday" class="form-label">Birthday</label>
-          <input class="form-control" id="officerBirthday" name="birthday" type="date">
-        </div>
-        <div class="modal-footer">
-          <button class="btn btn-outline" type="button" data-bs-dismiss="modal">Cancel</button>
-          <button class="btn" type="submit" id="officerSubmit">Save Officer</button>
-        </div>
-      </form>
-    </div>
   </div>
 </div>
 
@@ -469,10 +380,7 @@ document.addEventListener('DOMContentLoaded', function () {
   var officerRows = [];
   var currentEvent = null;
   var calendar = null;
-  var officerModal = bootstrap.Modal.getOrCreateInstance(document.getElementById('officerModal'));
   var eventModal = bootstrap.Modal.getOrCreateInstance(document.getElementById('eventModal'));
-  var studentLookupTimer = null;
-  var lastStudentLookup = '';
 
   function request(url, options) {
     options = options || {};
@@ -485,13 +393,6 @@ document.addEventListener('DOMContentLoaded', function () {
         if (!response.ok) throw new Error(payload.error || 'Request failed.');
         return payload;
       });
-    });
-  }
-
-  function postForm(form) {
-    return request('officers.php', {
-      method: 'POST',
-      body: new URLSearchParams(new FormData(form))
     });
   }
 
@@ -532,7 +433,7 @@ document.addEventListener('DOMContentLoaded', function () {
     if (!matches.length) {
       var empty = document.createElement('tr');
       var cell = document.createElement('td');
-      cell.colSpan = 4;
+      cell.colSpan = 3;
       cell.className = 'text-center text-secondary py-4';
       cell.textContent = officerRows.length ? 'No officers match your search.' : 'No officers registered yet.';
       empty.appendChild(cell);
@@ -546,35 +447,8 @@ document.addEventListener('DOMContentLoaded', function () {
         cell.textContent = value || '—';
         row.appendChild(cell);
       });
-      var actions = document.createElement('td');
-      var edit = document.createElement('button');
-      edit.type = 'button';
-      edit.className = 'btn btn-outline btn-sm';
-      edit.textContent = 'Edit';
-      edit.addEventListener('click', function () { openOfficerModal(officer); });
-      actions.appendChild(edit);
-      row.appendChild(actions);
       body.appendChild(row);
     });
-  }
-
-  function openOfficerModal(officer) {
-    var form = document.getElementById('officerForm');
-    form.reset();
-    clearError(document.getElementById('officerFormError'));
-    var editing = Boolean(officer);
-    document.getElementById('officerModalTitle').textContent = editing ? 'Edit Officer' : 'Register Officer';
-    document.getElementById('officerAction').value = editing ? 'officer-update' : 'officer-create';
-    document.getElementById('officerStudentNumber').value = editing ? officer.officer_id : '';
-    document.getElementById('originalOfficerNumber').value = editing ? officer.officer_id : '';
-    document.getElementById('officerStudentNumber').readOnly = editing;
-    document.getElementById('officerStudentName').textContent = editing
-      ? officer.full_name + (officer.birthday ? ' · Birthday: ' + officer.birthday : ' · Birthday not set')
-      : 'Scan or enter an existing student number to verify it.';
-    document.getElementById('officerPosition').value = editing ? officer.position : '';
-    document.getElementById('officerBirthday').value = editing && officer.birthday ? officer.birthday : '';
-    document.getElementById('officerStudentNumber').classList.remove('is-invalid', 'is-valid');
-    officerModal.show();
   }
 
   function setEventDateFields(startDate, startTime, endDate, endTime, allDay) {
@@ -668,78 +542,12 @@ document.addEventListener('DOMContentLoaded', function () {
   }
 
   document.getElementById('officerSearch').addEventListener('input', renderOfficers);
-  document.getElementById('addOfficerButton').addEventListener('click', function () { openOfficerModal(null); });
   document.getElementById('addCalendarEventButton').addEventListener('click', function () {
     openNewEvent(null, null, false);
   });
   document.getElementById('eventAllDay').addEventListener('change', updateEventTimeFields);
   document.getElementById('eventEndTime').addEventListener('input', updateEventTimeFields);
   document.getElementById('eventEndDate').addEventListener('input', updateEventTimeFields);
-
-  document.getElementById('officerStudentNumber').addEventListener('input', function (event) {
-    var input = event.currentTarget;
-    var normalized = window.normalizeStudentNumber(input.value);
-    if (/^\d{4}-\d{5}-BN-\d$/.test(normalized) || /^\d{9}BN\d$/.test(normalized)) {
-      input.value = normalized;
-    }
-    clearTimeout(studentLookupTimer);
-    var name = document.getElementById('officerStudentName');
-    if (!input.value) {
-      input.classList.remove('is-valid', 'is-invalid');
-      name.textContent = 'Scan or enter an existing student number to verify it.';
-      lastStudentLookup = '';
-      return;
-    }
-    if (!/^\d{4}-\d{5}-BN-\d$/.test(window.normalizeStudentNumber(input.value))) {
-      input.classList.add('is-invalid');
-      input.classList.remove('is-valid');
-      name.textContent = 'Student number must match 0000-00000-BN-0.';
-      return;
-    }
-    input.classList.remove('is-invalid');
-    studentLookupTimer = window.setTimeout(function () {
-      var studentNumber = window.normalizeStudentNumber(input.value);
-      lastStudentLookup = studentNumber;
-      request('officers.php?action=student&student_no=' + encodeURIComponent(studentNumber))
-        .then(function (payload) {
-          if (lastStudentLookup !== studentNumber) return;
-          if (!payload.found) {
-            input.classList.add('is-invalid');
-            input.classList.remove('is-valid');
-            name.textContent = 'No matching student. Register the student first.';
-            return;
-          }
-          input.classList.add('is-valid');
-          input.classList.remove('is-invalid');
-          name.textContent = payload.student.full_name;
-        })
-        .catch(function (error) {
-          input.classList.add('is-invalid');
-          name.textContent = error.message;
-        });
-    }, 180);
-  });
-
-  document.getElementById('officerForm').addEventListener('submit', function (event) {
-    event.preventDefault();
-    var form = event.currentTarget;
-    var studentNumber = document.getElementById('officerStudentNumber');
-    studentNumber.value = window.normalizeStudentNumber(studentNumber.value);
-    if (!form.reportValidity()) {
-      window.notify.error('Check the officer details', 'Complete the required fields with valid values.');
-      return;
-    }
-    var submit = document.getElementById('officerSubmit');
-    submit.disabled = true;
-    postForm(form).then(function (payload) {
-      officerModal.hide();
-      window.notify.success('Officer saved', payload.message);
-      return refreshOfficers();
-    }).catch(function (error) {
-      showError(document.getElementById('officerFormError'), error.message);
-      window.notify.error('Officer could not be saved', error.message || 'Unable to save the officer.');
-    }).finally(function () { submit.disabled = false; });
-  });
 
   function eventFormData() {
     var form = document.getElementById('eventForm');
@@ -893,7 +701,7 @@ document.addEventListener('DOMContentLoaded', function () {
     body.replaceChildren();
     var row = document.createElement('tr');
     var cell = document.createElement('td');
-    cell.colSpan = 4;
+    cell.colSpan = 3;
     cell.className = 'text-center text-danger py-4';
     cell.textContent = 'Unable to load officers: ' + error.message;
     row.appendChild(cell);

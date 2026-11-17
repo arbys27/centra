@@ -81,6 +81,7 @@ function student_import_map_headers(array $headers): array
         'program' => ['program', 'course'],
         'year_level' => ['year level', 'year'],
         'section' => ['section', 'block'],
+        'contact' => ['contact', 'contact number', 'phone', 'phone number', 'mobile number'],
         'last_name' => ['last name', 'lastname', 'surname'],
         'first_name' => ['first name', 'firstname', 'given name'],
         'middle_name' => ['middle name', 'middlename', 'middle initial'],
@@ -135,6 +136,20 @@ function student_import_name_from_row(array $row, array $mapping): string
         }
     }
     return $name;
+}
+
+function student_import_is_template_name(string $name): bool
+{
+    $key = strtolower((string)preg_replace('/[^a-z]+/i', ' ', trim($name)));
+    $key = trim((string)preg_replace('/\s+/', ' ', $key));
+    return in_array($key, [
+        'surname name m',
+        'last name first name',
+        'first name last name',
+        'surname given name',
+        'last name given name',
+        'sample name',
+    ], true);
 }
 
 function student_import_read_file(): array
@@ -207,7 +222,7 @@ function student_import_prepare(PDO $pdo, string $contents, ?string $mapping_jso
         if (!is_array($requested_mapping)) {
             student_import_response(['error' => 'The selected column mapping is invalid.'], 422);
         }
-        foreach (['student_no', 'full_name', 'program', 'year_level', 'section'] as $field) {
+        foreach (['student_no', 'full_name', 'program', 'year_level', 'section', 'contact'] as $field) {
             if (array_key_exists($field, $requested_mapping)) {
                 $value = $requested_mapping[$field];
                 if ($field === 'full_name' && $value === '__combined_name' &&
@@ -234,6 +249,7 @@ function student_import_prepare(PDO $pdo, string $contents, ?string $mapping_jso
     $seen = [];
     $nonempty = 0;
     foreach ($records as $offset => $record) {
+        $original_record = $record;
         $record = array_map(static function ($value) {
             return trim((string)$value);
         }, $record);
@@ -250,22 +266,63 @@ function student_import_prepare(PDO $pdo, string $contents, ?string $mapping_jso
         $program = isset($mapping['program']) ? trim((string)($record[$mapping['program']] ?? '')) : '';
         $year = isset($mapping['year_level']) ? trim((string)($record[$mapping['year_level']] ?? '')) : '';
         $section = isset($mapping['section']) ? trim((string)($record[$mapping['section']] ?? '')) : '';
-        $reason = '';
-        if (preg_match('/^\d{4}-\d{5}-BN-\d$/', $student_no) !== 1) {
-            $reason = 'Invalid student number.';
-        } elseif ($student_no !== '' && isset($seen[$student_no])) {
-            $reason = 'Duplicate student number in this file.';
+        $contact = isset($mapping['contact']) ? trim((string)($record[$mapping['contact']] ?? '')) : '';
+        if (($mapping['full_name'] ?? null) === '__combined_name') {
+            $original_name = implode(' ', array_filter([
+                (string)($original_record[$mapping['first_name']] ?? ''),
+                (string)($original_record[$mapping['middle_name'] ?? -1] ?? ''),
+                (string)($original_record[$mapping['last_name']] ?? ''),
+            ], static function ($part) {
+                return trim($part) !== '';
+            }));
         } else {
-            $seen[$student_no] = true;
+            $original_name = (string)($original_record[$mapping['full_name']] ?? '');
+        }
+        $original = [
+            'student_no' => (string)($original_record[$mapping['student_no']] ?? ''),
+            'full_name' => $original_name,
+            'program' => (string)($original_record[$mapping['program'] ?? -1] ?? ''),
+            'year_level' => (string)($original_record[$mapping['year_level'] ?? -1] ?? ''),
+            'section' => (string)($original_record[$mapping['section'] ?? -1] ?? ''),
+            'contact' => (string)($original_record[$mapping['contact'] ?? -1] ?? ''),
+        ];
+        $reason = '';
+        $reason_code = '';
+        $duplicate_row = $student_no !== '' ? ($seen[$student_no] ?? null) : null;
+        if (student_import_is_template_name($original_name)) {
+            $reason_code = 'template_row';
+            $reason = 'Looks like a template row';
+        } elseif (preg_match('/^\d{4}-\d{5}-BN-\d$/', $student_no) !== 1) {
+            $reason_code = 'invalid_student_number';
+            $reason = 'Student number is not in the 0000-00000-BN-0 format';
+            if ($original['student_no'] !== '') {
+                $reason .= ': ' . $original['student_no'];
+            }
+        } elseif ($duplicate_row !== null) {
+            $reason_code = 'duplicate_in_file';
+            $reason = 'Duplicate of row ' . $duplicate_row . ' in this file';
+        } else {
+            $seen[$student_no] = $row_number;
             if ($full_name === '') {
-                $reason = 'Full name is required.';
+                $reason_code = 'missing_name';
+                $reason = 'Missing name';
             } elseif (mb_strlen($full_name) > 100) {
-                $reason = 'Full name must be 100 characters or fewer.';
+                $reason_code = 'name_too_long';
+                $reason = 'Name must be 100 characters or fewer';
             } elseif (mb_strlen($program) > 100 || mb_strlen($year) > 20 ||
                 mb_strlen($section) > 20 || mb_strlen($contact) > 30) {
-                $reason = 'Program, year, section, or contact exceeds the allowed length.';
+                $reason_code = 'field_too_long';
+                $reason = 'Program, year, section, or contact exceeds the allowed length';
             }
         }
+        $normalized = [
+            'student_no' => $student_no,
+            'full_name' => $full_name,
+            'program' => $program,
+            'year_level' => $year,
+            'section' => $section,
+            'contact' => $contact,
+        ];
         $prepared_rows[] = [
             'file_row' => $row_number,
             'student_no' => $student_no,
@@ -274,6 +331,9 @@ function student_import_prepare(PDO $pdo, string $contents, ?string $mapping_jso
             'year_level' => $year,
             'section' => $section,
             'reason' => $reason,
+            'reason_code' => $reason_code,
+            'original' => $original,
+            'normalized' => $normalized,
         ];
     }
 
@@ -291,13 +351,28 @@ function student_import_prepare(PDO $pdo, string $contents, ?string $mapping_jso
     $counts = ['valid_new' => 0, 'will_update' => 0, 'skipped' => 0, 'rejected' => 0];
     foreach ($prepared_rows as &$row) {
         if ($row['reason'] !== '') {
+            $row['category'] = 'rejected';
             $row['status'] = 'Rejected';
             $counts['rejected']++;
         } elseif (isset($existing[$row['student_no']])) {
-            $row['status'] = $mode === 'update' ? 'Exists: will update' : 'Exists: skip';
-            $counts[$mode === 'update' ? 'will_update' : 'skipped']++;
+            if ($mode === 'update') {
+                $row['category'] = 'update';
+                $row['status'] = 'Exists: will update';
+                $row['reason_code'] = 'already_registered_update';
+                $row['reason'] = 'Already registered (will update)';
+                $counts['will_update']++;
+            } else {
+                $row['category'] = 'skipped';
+                $row['status'] = 'Exists: skip';
+                $row['reason_code'] = 'already_registered';
+                $row['reason'] = 'Already registered (skipped)';
+                $counts['skipped']++;
+            }
         } else {
+            $row['category'] = 'valid';
             $row['status'] = 'Valid (new)';
+            $row['reason_code'] = 'valid_new';
+            $row['reason'] = 'Valid new student';
             $counts['valid_new']++;
         }
     }
@@ -351,20 +426,18 @@ if (isset($prepared['mapping_required'])) {
 }
 
 if ($operation === 'preview') {
-    $preview = array_slice($prepared['rows'], 0, 50);
-    $rejected = [];
-    foreach ($prepared['rows'] as $row) {
-        if ($row['status'] === 'Rejected') {
-            $rejected[] = [
-                'file_row' => $row['file_row'],
-                'student_no' => $row['student_no'],
-                'reason' => $row['reason'],
-            ];
-        }
-    }
+    $preview_rows = array_map(static function (array $row): array {
+        return [
+            'file_row' => $row['file_row'],
+            'category' => $row['category'],
+            'original' => $row['original'],
+            'normalized' => $row['normalized'],
+            'reason_code' => $row['reason_code'],
+            'reason' => $row['reason'],
+        ];
+    }, $prepared['rows']);
     student_import_response([
-        'preview' => $preview,
-        'rejected_rows' => $rejected,
+        'rows' => $preview_rows,
         'counts' => $prepared['counts'],
         'total_rows' => $prepared['total_rows'],
         'importable' => $prepared['counts']['valid_new'] + $prepared['counts']['will_update'] > 0,
@@ -414,11 +487,16 @@ try {
     $pdo->beginTransaction();
     foreach (array_chunk($prepared['rows'], 500) as $chunk) {
         foreach ($chunk as $row) {
-            if ($row['reason'] !== '') {
+            if ($row['category'] === 'rejected') {
                 $rejected++;
                 $rejected_rows[] = [
                     'file_row' => $row['file_row'],
                     'student_no' => $row['student_no'],
+                    'full_name' => $row['full_name'],
+                    'program' => $row['program'],
+                    'year_level' => $row['year_level'],
+                    'section' => $row['section'],
+                    'original' => $row['original'],
                     'reason' => $row['reason'],
                 ];
                 continue;
