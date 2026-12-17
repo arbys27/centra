@@ -12,6 +12,7 @@ import LoadingIndicator from "@/components/loading-indicator";
 type AdminSection = "students" | "blacklist" | "attendance";
 type CsvRow = Record<string, string>;
 type StudentDraft = { student_number: string; full_name: string; program: string; year_section: string };
+type RejectedStudentRow = { rowNumber: number; row: CsvRow; reason: string };
 
 const EMPTY_DRAFT: StudentDraft = { student_number: "", full_name: "", program: "", year_section: "" };
 
@@ -41,6 +42,15 @@ function csvValue(row: CsvRow, predicate: (normalized: string) => boolean): stri
 
 function getStudentNumber(row: CsvRow): string {
   return csvValue(row, (header) => ["studentnumber", "studentno", "studentid", "idnumber"].includes(header));
+}
+
+function normalizeImportedStudentNumber(value: string): string | null {
+  const number = value.trim().toLocaleUpperCase();
+  if (/^\d{4}-\d{5}-BN-\d$/.test(number)) return number;
+  if (/^\d{9}BN\d$/.test(number)) {
+    return `${number.slice(0, 4)}-${number.slice(4, 9)}-BN-${number.slice(-1)}`;
+  }
+  return null;
 }
 
 function getStudentName(row: CsvRow): string {
@@ -121,6 +131,8 @@ function StudentsManager() {
   const [isSaving, setIsSaving] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
   const [notice, setNotice] = useState("");
+  const [importValidCount, setImportValidCount] = useState<number | null>(null);
+  const [rejectedRows, setRejectedRows] = useState<RejectedStudentRow[]>([]);
 
   const loadStudents = useCallback(async () => {
     if (!supabase) {
@@ -210,22 +222,53 @@ function StudentsManager() {
     setIsSaving(true);
     setErrorMessage("");
     setNotice("");
+    setImportValidCount(null);
+    setRejectedRows([]);
     try {
       const rows = await csvRows(file);
       const imported = new Map<string, StudentDraft>();
-      const invalid: number[] = [];
+      const seenNumbers = new Set<string>();
+      const rejected: RejectedStudentRow[] = [];
       rows.forEach((row, index) => {
-        const student_number = getStudentNumber(row);
+        const originalNumber = getStudentNumber(row);
+        const student_number = normalizeImportedStudentNumber(originalNumber);
         const full_name = getStudentName(row);
         const { program, year_section } = getProgramAndSection(row);
-        if (!student_number || !full_name || !program || !year_section || !isValidProgramSection(program, year_section)) {
-          invalid.push(index + 2);
+        const reasons: string[] = [];
+        if (!student_number) reasons.push("Invalid student number format; expected 0000-00000-BN-0.");
+        if (!full_name) reasons.push("Missing student name.");
+        if (!program) reasons.push("Missing or unrecognized program.");
+        if (!year_section) reasons.push("Missing or unrecognized year-section.");
+        else if (program && !isValidProgramSection(program, year_section)) {
+          reasons.push("Year-section is not valid for the selected program.");
+        }
+
+        if (student_number && seenNumbers.has(student_number)) {
+          reasons.push("Duplicate student number in this CSV.");
+        }
+
+        if (!student_number || reasons.length) {
+          rejected.push({ rowNumber: index + 2, row, reason: reasons.join(" ") });
           return;
         }
+        seenNumbers.add(student_number);
         imported.set(student_number, { student_number, full_name, program, year_section });
       });
 
-      if (!imported.size) throw new Error("No valid student rows found. Check the CSV headers and required values.");
+      if (!rows.length) throw new Error("The CSV file contains no student rows.");
+      if (!imported.size) {
+        setImportValidCount(0);
+        setRejectedRows(rejected);
+        setNotice("Import finished with no valid rows.");
+        await Swal.fire({
+          icon: "warning",
+          title: "No valid student rows",
+          text: `0 valid rows; ${rejected.length} rejected. Download the rejected rows to review the problems.`,
+          confirmButtonText: "Close"
+        });
+        return;
+      }
+
       const current = new Map((await fetchAllStudents(supabase)).map((student) => [student.student_number, student]));
       const records = [...imported.values()].map((record) => {
         const existing = current.get(record.student_number);
@@ -246,8 +289,16 @@ function StudentsManager() {
       }
 
       await loadStudents();
-      setNotice(`Imported or updated ${upserted} students.${invalid.length ? ` Skipped ${invalid.length} invalid row(s): ${invalid.slice(0, 8).join(", ")}${invalid.length > 8 ? "…" : ""}.` : ""}`);
-      await Swal.fire({ icon: "success", title: "Masterlist imported", text: `${upserted} students processed.`, timer: 2000, showConfirmButton: false });
+      setImportValidCount(upserted);
+      setRejectedRows(rejected);
+      setNotice("Student CSV import complete.");
+      await Swal.fire({
+        icon: rejected.length ? "warning" : "success",
+        title: "Masterlist import complete",
+        text: `${upserted} valid row(s) imported or updated; ${rejected.length} rejected.`,
+        timer: rejected.length ? undefined : 2000,
+        showConfirmButton: rejected.length > 0
+      });
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : "CSV import failed.");
     } finally {
@@ -261,6 +312,19 @@ function StudentsManager() {
       ...filtered.map((student) => [
         student.student_number, student.full_name, canonicalProgram(student.program) ?? student.program, yearSectionLabel(canonicalYearSection(student.year_section) ?? student.year_section),
         student.is_blacklisted ? "Yes" : "No", student.blacklist_reason ?? ""
+      ])
+    ]);
+  }
+
+  function downloadRejectedRows() {
+    if (!rejectedRows.length) return;
+    const sourceHeaders = [...new Set(rejectedRows.flatMap(({ row }) => Object.keys(row)))];
+    saveCsv("paskosiyahan-rejected-student-rows.csv", [
+      [...sourceHeaders, "CSV Row", "Rejection Reason"],
+      ...rejectedRows.map(({ row, rowNumber, reason }) => [
+        ...sourceHeaders.map((header) => row[header] ?? ""),
+        String(rowNumber),
+        reason
       ])
     ]);
   }
@@ -313,7 +377,16 @@ function StudentsManager() {
       </div>
 
       {errorMessage && <div className="alert alert-error board-alert" role="alert">{errorMessage}</div>}
-      {notice && <div className="alert alert-success admin-notice" role="status">{notice}</div>}
+      {notice && (
+        <div className="alert alert-success admin-notice" role="status">
+          <span>{notice}{importValidCount !== null ? ` Valid: ${importValidCount} · Rejected: ${rejectedRows.length}.` : ""}</span>
+          {rejectedRows.length > 0 && (
+            <button className="btn btn-outline btn-xs" type="button" onClick={downloadRejectedRows}>
+              Download rejected rows CSV
+            </button>
+          )}
+        </div>
+      )}
 
       {showForm && (
         <form className="admin-card student-editor" onSubmit={handleSave}>
@@ -376,7 +449,7 @@ function StudentsManager() {
           </table>
         </div>
       </section>
-      <p className="admin-help">Masterlist CSV uses <strong>Student Number</strong>, <strong>Name (Last Name, First Name, M.I.)</strong>, and <strong>Program Year-Section</strong> columns. Use the template button for the exact headers. Section 3 blocks are marked Ladderized.</p>
+      <p className="admin-help">Masterlist CSV uses <strong>Student Number</strong> in <strong>0000-00000-BN-0</strong> format, <strong>Name (Last Name, First Name, M.I.)</strong>, and <strong>Program Year-Section</strong> columns. Compact student numbers without hyphens are also normalized. Invalid rows are excluded and can be downloaded with rejection reasons. Use the template button for the exact headers. Section 3 blocks are marked Ladderized.</p>
     </div>
   );
 }
