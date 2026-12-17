@@ -13,6 +13,7 @@ type AdminSection = "students" | "blacklist" | "attendance";
 type CsvRow = Record<string, string>;
 type StudentDraft = { student_number: string; full_name: string; program: string; year_section: string };
 type RejectedStudentRow = { rowNumber: number; row: CsvRow; reason: string };
+type RejectedBlacklistRow = { rowNumber: number; row: CsvRow; reason: string };
 
 const EMPTY_DRAFT: StudentDraft = { student_number: "", full_name: "", program: "", year_section: "" };
 
@@ -42,6 +43,18 @@ function csvValue(row: CsvRow, predicate: (normalized: string) => boolean): stri
 
 function getStudentNumber(row: CsvRow): string {
   return csvValue(row, (header) => ["studentnumber", "studentno", "studentid", "idnumber"].includes(header));
+}
+
+function getErrorMessage(error: unknown, fallback: string): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error !== "object" || error === null || !("message" in error)) return fallback;
+
+  const message = error.message;
+  if (typeof message !== "string" || !message.trim()) return fallback;
+
+  const details = "details" in error && typeof error.details === "string" ? error.details.trim() : "";
+  const hint = "hint" in error && typeof error.hint === "string" ? error.hint.trim() : "";
+  return [message.trim(), details, hint].filter(Boolean).join(" ");
 }
 
 function normalizeImportedStudentNumber(value: string): string | null {
@@ -519,6 +532,8 @@ function BlacklistManager() {
   const [isSaving, setIsSaving] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
   const [notice, setNotice] = useState("");
+  const [importedCount, setImportedCount] = useState<number | null>(null);
+  const [rejectedRows, setRejectedRows] = useState<RejectedBlacklistRow[]>([]);
 
   const loadStudents = useCallback(async () => {
     if (!supabase) {
@@ -620,56 +635,124 @@ function BlacklistManager() {
     if (!file || !supabase) return;
     setErrorMessage("");
     setNotice("");
+    setImportedCount(null);
+    setRejectedRows([]);
+    setIsSaving(true);
     try {
       const rows = await csvRows(file);
-      const entries = new Map<string, string>();
-      const invalidCount = rows.filter((row) => {
-        const number = getStudentNumber(row);
-        const reason = csvValue(row, (header) => ["reason", "blacklistreason", "statusreason", "noncompliancereason"].includes(header));
-        if (!number || !reason) return true;
-        entries.set(number, reason);
-        return false;
-      }).length;
-      if (!entries.size) throw new Error("No valid blacklist rows. Include Student Number and Reason columns.");
+      if (!rows.length) throw new Error("The CSV file contains no blacklist rows.");
 
-      const byNumber = new Map(students.map((student) => [student.student_number, student]));
-      const missing: string[] = [];
-      const importable: Array<{ student: Student; reason: string }> = [];
-      for (const [number, reason] of entries) {
+      const entries = new Map<string, { reason: string; rowNumber: number; row: CsvRow }>();
+      const rejected: RejectedBlacklistRow[] = [];
+      rows.forEach((row, index) => {
+        const rowNumber = index + 2;
+        const originalNumber = getStudentNumber(row);
+        const number = normalizeImportedStudentNumber(originalNumber);
+        const reason = csvValue(row, (header) => [
+          "reason",
+          "reasons",
+          "blacklistreason",
+          "statusreason",
+          "noncompliance",
+          "noncompliancereason",
+          "unpaidreason",
+          "remarks"
+        ].includes(header));
+        const reasons: string[] = [];
+        if (!number) reasons.push("Invalid or missing student number; expected 0000-00000-BN-0.");
+        if (!reason) reasons.push("Missing blacklist reason.");
+        if (number && entries.has(number)) reasons.push("Duplicate student number in this CSV.");
+
+        if (reasons.length) {
+          rejected.push({ rowNumber, row, reason: reasons.join(" ") });
+        } else if (number) {
+          entries.set(number, { reason, rowNumber, row });
+        }
+      });
+
+      const currentStudents = await fetchAllStudents(supabase);
+      setStudents(currentStudents);
+      const byNumber = new Map(currentStudents.map((student) => [student.student_number.toLocaleUpperCase(), student]));
+      const importable: Array<{ student: Student; reason: string; rowNumber: number; row: CsvRow }> = [];
+      for (const [number, entry] of entries) {
         const student = byNumber.get(number);
-        if (student) importable.push({ student, reason });
-        else missing.push(number);
+        if (student) importable.push({ student, ...entry });
+        else rejected.push({
+          rowNumber: entry.rowNumber,
+          row: entry.row,
+          reason: `Student number ${number} is not in the masterlist.`
+        });
       }
-      if (!importable.length) throw new Error("None of the CSV student numbers exist in the masterlist. Import students first.");
+
+      if (!importable.length) {
+        setImportedCount(0);
+        setRejectedRows(rejected);
+        setNotice("Blacklist CSV import complete.");
+        await Swal.fire({
+          icon: "warning",
+          title: "No blacklist rows imported",
+          text: `0 imported; ${rejected.length} rejected. Download the rejected rows to review them.`,
+          confirmButtonText: "Close"
+        });
+        return;
+      }
 
       const confirmation = await Swal.fire({
         icon: "warning",
         title: `Blacklist ${importable.length} students?`,
-        text: `${missing.length} student number(s) will be skipped because they are not in the masterlist.`,
+        text: `${rejected.length} row(s) will be rejected for invalid numbers, missing reasons, duplicates, or students not in the masterlist.`,
         showCancelButton: true,
         confirmButtonText: "Import blacklist"
       });
       if (!confirmation.isConfirmed) return;
 
-      setIsSaving(true);
       let processed = 0;
       for (let start = 0; start < importable.length; start += 10) {
         const batch = importable.slice(start, start + 10);
         const results = await Promise.allSettled(batch.map(({ student, reason }) => changeBlacklist(student, true, reason)));
-        const failed = results.find((result) => result.status === "rejected");
-        processed += results.filter((result) => result.status === "fulfilled").length;
-        if (failed?.status === "rejected") throw failed.reason;
+        results.forEach((result, index) => {
+          const entry = batch[index];
+          if (result.status === "fulfilled") {
+            processed += 1;
+          } else {
+            rejected.push({
+              rowNumber: entry.rowNumber,
+              row: entry.row,
+              reason: `Could not update blacklist: ${getErrorMessage(result.reason, "Unexpected database error.")}`
+            });
+          }
+        });
       }
 
       await loadStudents();
-      const summary = `Blacklisted ${processed} students.${missing.length ? ` Not found: ${missing.slice(0, 8).join(", ")}${missing.length > 8 ? "…" : ""}.` : ""}${invalidCount ? ` Skipped ${invalidCount} invalid row(s).` : ""}`;
-      setNotice(summary);
-      await Swal.fire({ icon: "success", title: "Blacklist imported", text: `${processed} students updated.`, timer: 2000, showConfirmButton: false });
+      setImportedCount(processed);
+      setRejectedRows(rejected);
+      setNotice("Blacklist CSV import complete.");
+      await Swal.fire({
+        icon: rejected.length ? "warning" : "success",
+        title: "Blacklist import complete",
+        text: `${processed} imported; ${rejected.length} rejected.`,
+        timer: rejected.length ? undefined : 2000,
+        showConfirmButton: rejected.length > 0
+      });
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : "Blacklist CSV import failed.");
+      setErrorMessage(getErrorMessage(error, "Blacklist CSV import failed."));
     } finally {
       setIsSaving(false);
     }
+  }
+
+  function downloadRejectedBlacklistRows() {
+    if (!rejectedRows.length) return;
+    const sourceHeaders = [...new Set(rejectedRows.flatMap(({ row }) => Object.keys(row)))];
+    saveCsv("paskosiyahan-rejected-blacklist-rows.csv", [
+      [...sourceHeaders, "CSV Row", "Rejection Reason"],
+      ...rejectedRows.map(({ row, rowNumber, reason }) => [
+        ...sourceHeaders.map((header) => row[header] ?? ""),
+        String(rowNumber),
+        reason
+      ])
+    ]);
   }
 
   return (
@@ -686,7 +769,16 @@ function BlacklistManager() {
       </div>
 
       {errorMessage && <div className="alert alert-error board-alert" role="alert">{errorMessage}</div>}
-      {notice && <div className="alert alert-success admin-notice" role="status">{notice}</div>}
+      {notice && (
+        <div className="alert alert-success admin-notice" role="status">
+          <span>{notice}{importedCount !== null ? ` Imported: ${importedCount} · Rejected: ${rejectedRows.length}.` : ""}</span>
+          {rejectedRows.length > 0 && (
+            <button className="btn btn-outline btn-xs" type="button" onClick={downloadRejectedBlacklistRows}>
+              Download rejected rows CSV
+            </button>
+          )}
+        </div>
+      )}
 
       <section className="admin-card">
         <div className="list-toolbar">
