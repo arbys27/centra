@@ -81,6 +81,7 @@ function student_import_map_headers(array $headers): array
         'program' => ['program', 'course'],
         'year_level' => ['year level', 'year'],
         'section' => ['section', 'block'],
+        'class' => ['class', 'student class', 'program year section', 'program/year/section'],
         'contact' => ['contact', 'contact number', 'phone', 'phone number', 'mobile number'],
         'last_name' => ['last name', 'lastname', 'surname'],
         'first_name' => ['first name', 'firstname', 'given name'],
@@ -222,7 +223,7 @@ function student_import_prepare(PDO $pdo, string $contents, ?string $mapping_jso
         if (!is_array($requested_mapping)) {
             student_import_response(['error' => 'The selected column mapping is invalid.'], 422);
         }
-        foreach (['student_no', 'full_name', 'program', 'year_level', 'section', 'contact'] as $field) {
+        foreach (['student_no', 'full_name', 'program', 'year_level', 'section', 'class', 'contact'] as $field) {
             if (array_key_exists($field, $requested_mapping)) {
                 $value = $requested_mapping[$field];
                 if ($field === 'full_name' && $value === '__combined_name' &&
@@ -263,9 +264,24 @@ function student_import_prepare(PDO $pdo, string $contents, ?string $mapping_jso
         $row_number = $offset + 2;
         $student_no = student_import_normalize_number((string)($record[$mapping['student_no']] ?? ''));
         $full_name = student_import_name_from_row($record, $mapping);
-        $program = isset($mapping['program']) ? trim((string)($record[$mapping['program']] ?? '')) : '';
-        $year = isset($mapping['year_level']) ? trim((string)($record[$mapping['year_level']] ?? '')) : '';
-        $section = isset($mapping['section']) ? trim((string)($record[$mapping['section']] ?? '')) : '';
+        $program_input = isset($mapping['program']) ? trim((string)($record[$mapping['program']] ?? '')) : '';
+        $year_input = isset($mapping['year_level']) ? trim((string)($record[$mapping['year_level']] ?? '')) : '';
+        $section_input = isset($mapping['section']) ? trim((string)($record[$mapping['section']] ?? '')) : '';
+        $class_input = isset($mapping['class']) ? trim((string)($record[$mapping['class']] ?? '')) : '';
+        $class_parse_error = false;
+        if ($class_input !== '') {
+            $parsed_class = parse_student_class($class_input);
+            if ($parsed_class === null) {
+                $class_parse_error = $program_input === '' || $year_input === '' || $section_input === '';
+            } else {
+                $program_input = $program_input !== '' ? $program_input : $parsed_class['program'];
+                $year_input = $year_input !== '' ? $year_input : $parsed_class['year_level'];
+                $section_input = $section_input !== '' ? $section_input : $parsed_class['section'];
+            }
+        }
+        $program = normalize_program($program_input);
+        $year = normalize_year_level($year_input);
+        $section = normalize_section($section_input);
         $contact = isset($mapping['contact']) ? trim((string)($record[$mapping['contact']] ?? '')) : '';
         if (($mapping['full_name'] ?? null) === '__combined_name') {
             $original_name = implode(' ', array_filter([
@@ -284,6 +300,7 @@ function student_import_prepare(PDO $pdo, string $contents, ?string $mapping_jso
             'program' => (string)($original_record[$mapping['program'] ?? -1] ?? ''),
             'year_level' => (string)($original_record[$mapping['year_level'] ?? -1] ?? ''),
             'section' => (string)($original_record[$mapping['section'] ?? -1] ?? ''),
+            'class' => (string)($original_record[$mapping['class'] ?? -1] ?? ''),
             'contact' => (string)($original_record[$mapping['contact'] ?? -1] ?? ''),
         ];
         $reason = '';
@@ -309,10 +326,21 @@ function student_import_prepare(PDO $pdo, string $contents, ?string $mapping_jso
             } elseif (mb_strlen($full_name) > 100) {
                 $reason_code = 'name_too_long';
                 $reason = 'Name must be 100 characters or fewer';
-            } elseif (mb_strlen($program) > 100 || mb_strlen($year) > 20 ||
-                mb_strlen($section) > 20 || mb_strlen($contact) > 30) {
+            } elseif ($class_parse_error) {
+                $reason_code = 'invalid_class';
+                $reason = 'Class must use the PROGRAM YEAR-SECTION format, for example BSIT 4-1';
+            } elseif (!is_valid_program($program)) {
+                $reason_code = 'invalid_program';
+                $reason = 'Program must be a valid abbreviation using letters, numbers, spaces, and hyphens (maximum 20 characters)';
+            } elseif (!in_array($year, ['1', '2', '3', '4', '5'], true)) {
+                $reason_code = 'invalid_year';
+                $reason = 'Year must be from 1 to 5';
+            } elseif (preg_match('/^[A-Z0-9]{1,10}$/', $section) !== 1) {
+                $reason_code = 'invalid_section';
+                $reason = 'Section must be a required short code using letters and numbers only (maximum 10 characters)';
+            } elseif (mb_strlen($contact) > 30) {
                 $reason_code = 'field_too_long';
-                $reason = 'Program, year, section, or contact exceeds the allowed length';
+                $reason = 'Contact exceeds the allowed length';
             }
         }
         $normalized = [
@@ -404,14 +432,8 @@ if (!in_array($operation, ['preview', 'import'], true)) {
 require_once '../../includes/db.php';
 try {
     $pdo = get_pdo_connection();
-    if ((int)$pdo->query('SELECT COUNT(*) FROM import_log')->fetchColumn() > 0) {
-        student_import_response([
-            'error' => 'The one-time student masterlist import has already been completed.',
-            'imported' => true,
-        ], 409);
-    }
 } catch (Throwable $exception) {
-    student_import_response(['error' => 'Unable to check the student import status.'], 500);
+    student_import_response(['error' => 'Unable to connect to the student registry.'], 500);
 }
 [$contents, $filename] = student_import_read_file();
 $mode = is_string($_POST['duplicate_mode'] ?? null) ? $_POST['duplicate_mode'] : 'skip';
@@ -464,14 +486,6 @@ try {
     if (!$lock_acquired) {
         student_import_response([
             'error' => 'Another masterlist import is being processed. Please try again shortly.',
-        ], 409);
-    }
-    if ((int)$pdo->query('SELECT COUNT(*) FROM import_log')->fetchColumn() > 0) {
-        $pdo->query("SELECT RELEASE_LOCK('csc_students_masterlist_import')");
-        $lock_acquired = false;
-        student_import_response([
-            'error' => 'The one-time student masterlist import has already been completed.',
-            'imported' => true,
         ], 409);
     }
     $insert = $pdo->prepare(

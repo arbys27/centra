@@ -8,6 +8,7 @@
 # Database dumps and exports
 *.sql
 !database/schema.sql
+!paskosiyahan-2026-attendance/supabase/manual-student-checkin-migration.sql
 
 # Local uploads and backups
 /uploads/

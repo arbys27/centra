@@ -33,6 +33,73 @@ function is_valid_student_number(string $student_number): bool
     return preg_match('/^\d{4}-\d{5}-BN-\d$/', normalize_student_number($student_number)) === 1;
 }
 
+function normalize_program(string $program): string
+{
+    $program = strtoupper(trim($program));
+    $program = preg_replace('/\s*-\s*/', ' - ', $program);
+    return trim((string)preg_replace('/\s+/', ' ', (string)$program));
+}
+
+function is_valid_program(string $program): bool
+{
+    $program = normalize_program($program);
+    return $program !== '' &&
+        mb_strlen($program) <= 20 &&
+        preg_match('/^[A-Z0-9]+(?: [A-Z0-9]+| - [A-Z0-9]+)*$/', $program) === 1;
+}
+
+function normalize_year_level(string $year_level): string
+{
+    $year_level = trim($year_level);
+    if (preg_match('/^(?:year\s*)?([1-5])(?:st|nd|rd|th)?$/i', $year_level, $matches) === 1) {
+        return $matches[1];
+    }
+    return $year_level;
+}
+
+function normalize_section(string $section): string
+{
+    $section = trim($section);
+    $section = preg_replace('/^section\s+/i', '', $section);
+    return strtoupper(trim((string)$section));
+}
+
+function parse_student_class(string $class): ?array
+{
+    if (preg_match('/^\s*(.+)\s+([1-5])\s*-\s*([A-Za-z0-9]{1,10})\s*$/', $class, $matches) !== 1 ||
+        !is_valid_program($matches[1])) {
+        return null;
+    }
+    return [
+        'program' => normalize_program($matches[1]),
+        'year_level' => $matches[2],
+        'section' => normalize_section($matches[3]),
+    ];
+}
+
+function format_student_class(string $program, string $year_level, string $section): string
+{
+    $program = normalize_program($program);
+    $year_level = normalize_year_level($year_level);
+    $section = normalize_section($section);
+    if (preg_match('/^([1-5])\s*-\s*([A-Z0-9]{1,10})$/', $year_level, $matches) === 1) {
+        $year_level = $matches[1];
+        if ($section === '') {
+            $section = $matches[2];
+        }
+    }
+    $year_section = $year_level;
+    if ($year_level !== '' && $section !== '') {
+        $year_section .= '-' . $section;
+    }
+    return trim(implode(' ', array_filter([
+        $program,
+        $year_section,
+    ], static function ($part): bool {
+        return $part !== '';
+    })));
+}
+
 function get_active_blacklist(PDO $pdo, string $student_number): ?array
 {
     $statement = $pdo->prepare(
@@ -241,6 +308,49 @@ function ensure_iskolend_schema(PDO $pdo): void
     if (!in_array('officer', $borrow_columns, true)) {
         $pdo->exec('ALTER TABLE iskolend_borrow ADD COLUMN officer VARCHAR(100) NULL DEFAULT NULL AFTER due_date');
         $borrow_columns[] = 'officer';
+    }
+    if (!in_array('section', $borrow_columns, true)) {
+        $pdo->exec("ALTER TABLE iskolend_borrow ADD COLUMN section VARCHAR(20) NOT NULL DEFAULT '' AFTER year_level");
+        $borrow_columns[] = 'section';
+    }
+    $class_migration = $pdo->prepare(
+        "SELECT setting_value FROM app_settings
+         WHERE setting_key = 'ISKOLEND_CLASS_SNAPSHOT_MIGRATION'"
+    );
+    $class_migration->execute();
+    if ($class_migration->fetchColumn() === false) {
+        $pdo->exec(
+            "UPDATE iskolend_borrow b
+             JOIN students s ON s.student_no = b.student_no
+             SET b.section = s.section
+             WHERE TRIM(b.section) = '' AND TRIM(s.section) <> ''"
+        );
+        $legacy_classes = $pdo->query(
+            "SELECT id, year_level, section FROM iskolend_borrow
+             WHERE year_level REGEXP '^[1-5][[:space:]]*-[[:space:]]*[A-Za-z0-9]{1,10}$'"
+        )->fetchAll();
+        $repair_class = $pdo->prepare(
+            'UPDATE iskolend_borrow SET year_level = ?, section = ? WHERE id = ?'
+        );
+        foreach ($legacy_classes as $legacy_class) {
+            if (preg_match(
+                '/^([1-5])\s*-\s*([A-Za-z0-9]{1,10})$/',
+                trim((string)$legacy_class['year_level']),
+                $matches
+            ) !== 1) {
+                continue;
+            }
+            $section = trim((string)$legacy_class['section']) !== ''
+                ? (string)$legacy_class['section']
+                : $matches[2];
+            $repair_class->execute([$matches[1], $section, $legacy_class['id']]);
+        }
+        $mark_class_migration = $pdo->prepare(
+            "INSERT INTO app_settings (setting_key, setting_value)
+             VALUES ('ISKOLEND_CLASS_SNAPSHOT_MIGRATION', 'done')
+             ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)"
+        );
+        $mark_class_migration->execute();
     }
     $borrow_column_details = [];
     foreach ($pdo->query('SHOW COLUMNS FROM iskolend_borrow')->fetchAll(PDO::FETCH_ASSOC) as $column) {

@@ -77,7 +77,7 @@ export async function makeAttendancePdf(logs: AttendancePdfRow[], heading: strin
   if (openForPrint && !printWindow) throw new Error("Allow pop-ups to open the print preview.");
 
   try {
-    const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "letter" });
+    const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "legal" });
     const images = await loadReportImages(doc);
     const rows = [...logs].sort((a, b) => {
       const byName = sectionName(a).localeCompare(sectionName(b));
@@ -101,7 +101,7 @@ export async function makeAttendancePdf(logs: AttendancePdfRow[], heading: strin
       pageBreak: "auto",
       rowPageBreak: "avoid",
       showHead: "everyPage",
-      head: [["No.", "Student Number", "Name", "Program / Section", "Time In", "Signature"]],
+      head: [["No.", "Student Number", "Name", "Program / Section", "Time In"]],
       body: rows.map((row, index) => [
         String(index + 1),
         row.student_number,
@@ -112,14 +112,13 @@ export async function makeAttendancePdf(logs: AttendancePdfRow[], heading: strin
           hour: "2-digit",
           minute: "2-digit",
           hour12: true
-        }).format(new Date(row.time_in)) : "",
-        ""
+        }).format(new Date(row.time_in)) : ""
       ]),
       theme: "grid",
       styles: { font: "helvetica", fontSize: 8, cellPadding: 2.2, textColor: [24, 24, 24], lineColor: [190, 190, 185] },
       headStyles: { fillColor: [238, 238, 235], textColor: [35, 35, 35], fontStyle: "bold" },
       alternateRowStyles: { fillColor: [249, 249, 247] },
-      columnStyles: { 0: { cellWidth: 9 }, 1: { cellWidth: 32 }, 3: { cellWidth: 32 }, 4: { cellWidth: 23 }, 5: { cellWidth: 30 } },
+      columnStyles: { 0: { cellWidth: 9 }, 1: { cellWidth: 32 }, 3: { cellWidth: 32 }, 4: { cellWidth: 23 } },
       willDrawPage: () => addPageHeader(doc, images, heading, generatedAt),
       didDrawPage: () => addPageFooter(doc, images)
     });

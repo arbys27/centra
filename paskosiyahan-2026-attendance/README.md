@@ -8,9 +8,10 @@ New Next.js App Router application for the 14th Central Student Council, PUP Bi√
 - Centra-inspired gate and admin screens with role-restricted admin routes
 - 14th CSC logo on the gate, sign-in, and admin sidebar with visible animated loading indicators
 - Scanner-friendly check-in screen, section-grouped live board, SweetAlert2 feedback, and Supabase Realtime
+- Staff quick-registration flow for adding an unlisted student and checking them in with one timestamped save
 - Student masterlist search, manual add/edit, CSV import/export, and blacklist-preserving imports
 - Blacklist/non-compliance management with CSV import, reason-required gate blocking, and history auditing
-- Attendance dashboard, per-section/program/date filters, CSV exports, and CSC-branded printable/downloadable PDF forms
+- Attendance dashboard, per-section/program/date filters, CSV exports, and CSC-branded legal-size printable/downloadable PDF forms
 - Downloadable CSV templates and standardized program/year-section dropdowns for student registration
 - Supabase Auth sign-in, active-profile route protection, role-based RLS, and duplicate-safe gate/blacklist database functions
 
@@ -21,7 +22,7 @@ New Next.js App Router application for the 14th Central Student Council, PUP Bi√
 
 ## Local setup
 
-1. In Supabase SQL Editor, run [`supabase/schema.sql`](./supabase/schema.sql) for a new database. If you already ran the earlier schema, rerun [`supabase/auth-migration.sql`](./supabase/auth-migration.sql); it is safe to rerun and installs the updated attendance and blacklist functions/policies.
+1. In Supabase SQL Editor, run [`supabase/schema.sql`](./supabase/schema.sql) for a new database. If you already have the app set up, run [`supabase/manual-student-checkin-migration.sql`](./supabase/manual-student-checkin-migration.sql) to enable staff quick registration. If applying earlier auth updates too, run [`supabase/auth-migration.sql`](./supabase/auth-migration.sql) first.
 2. Set `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` in `.env.local` to the Supabase Project URL and anon/publishable key.
 3. Install dependencies and start the development server:
 
@@ -44,7 +45,7 @@ New Next.js App Router application for the 14th Central Student Council, PUP Bi√
 8. Use **Admin ‚Üí Blacklist ‚Üí Download CSV template** for the blacklist format, then import a CSV containing Student Number and Reason. Blacklist entries must already exist in the student masterlist.
 9. Use **Admin ‚Üí Attendance records** to filter by block, program, date, and student, then download a PDF, open a print form, or export CSV. Leave filters on ‚ÄúAll sections‚Äù for the whole-event form. For test records, run [`supabase/test-data.sql`](./supabase/test-data.sql) in the SQL Editor.
 
-The gate screen requires a signed-in active `admin` or `staff` profile. The `log_gate_attendance` database function verifies that session and inserts the authenticated user into `logged_by`; duplicate and blacklist checks remain atomic. Only active staff/admin sessions can read the attendance board. Supabase credentials used by the browser are the public URL and anon/publishable key only. Never put a service-role key in browser code or `NEXT_PUBLIC_*` variables.
+The gate screen requires a signed-in active `admin` or `staff` profile. The `log_gate_attendance` database function verifies that session and inserts the authenticated user into `logged_by`; duplicate and blacklist checks remain atomic. If a number is not found, staff can add the student's name, program, and section. `register_and_log_gate_attendance` creates the student and attendance row in the same database transaction, using the database-generated `time_in` and authenticated user's ID. It refuses to overwrite a student number that already exists, so staff must use the normal check-in flow to apply blacklist and duplicate checks. Only active staff/admin sessions can read the attendance board. Supabase credentials used by the browser are the public URL and anon/publishable key only. Never put a service-role key in browser code or `NEXT_PUBLIC_*` variables.
 
 The login flow verifies that each authenticated account has an active `profiles` row and redirects unauthorized accounts away from the gate. Only admins can open the `/admin` routes. Create, deactivate, or change account roles through Supabase Auth and `public.profiles`.
 
@@ -65,6 +66,6 @@ Import the project directory, select Next.js, and set the same two public enviro
 
 ## Schema and data
 
-[`supabase/schema.sql`](./supabase/schema.sql) creates profiles, students, attendance logs, blacklist audit history, event settings, RLS policies, and the gate/blacklist RPCs. The gate RPC serializes simultaneous check-ins per student number, returns a clear status for missing/blocked/duplicate entries, and records only `time_in`. The attendance board subscribes to Supabase Realtime and refreshes the latest 500 records when new entries arrive.
+[`supabase/schema.sql`](./supabase/schema.sql) creates profiles, students, attendance logs, blacklist audit history, event settings, RLS policies, and the gate/blacklist/quick-registration RPCs. The gate RPC serializes simultaneous check-ins per student number, returns a clear status for missing/blocked/duplicate entries, and records only `time_in`. The attendance board subscribes to Supabase Realtime and refreshes the latest 500 records when new entries arrive.
 
 `papaparse`, `jspdf`, and `jspdf-autotable` support CSV imports and council-branded PDF attendance forms.

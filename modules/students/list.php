@@ -7,7 +7,9 @@ require_once '../../includes/db.php';
 
 $pdo = get_pdo_connection();
 $request_method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
-$action = $_GET['action'] ?? $_POST['action'] ?? '';
+$action = $request_method === 'POST'
+    ? ($_POST['action'] ?? '')
+    : ($_GET['action'] ?? '');
   
 function students_json_response(array $payload, int $status = 200): void
 {
@@ -71,20 +73,22 @@ if ($request_method === 'POST') {
         $raw_student_number = posted_string('student_no');
         $student_number = normalize_student_number($raw_student_number);
         $full_name = posted_string('full_name');
-        $program = posted_string('program');
-        $year_level = posted_string('year_level');
-        $section = posted_string('section');
+        $program = normalize_program(posted_string('program'));
+        $year_level = normalize_year_level(posted_string('year_level'));
+        $section = normalize_section(posted_string('section'));
         $contact_number = posted_string('contact_number');
 
         if (!is_valid_student_number($student_number)) {
             students_json_response(['error' => 'Student number must match 0000-00000-BN-0.', 'field' => 'student_no'], 422);
         }
         if ($full_name === '' || mb_strlen($full_name) > 150 ||
-            $program === '' || mb_strlen($program) > 100 ||
+            !is_valid_program($program) ||
             !in_array($year_level, ['1', '2', '3', '4', '5'], true) ||
-            $section === '' || mb_strlen($section) > 20 ||
+            preg_match('/^[A-Z0-9]{1,10}$/', $section) !== 1 ||
             mb_strlen($contact_number) > 30) {
-            students_json_response(['error' => 'Check the required fields and their maximum lengths.'], 422);
+            students_json_response([
+                'error' => 'Enter a valid program abbreviation (letters, numbers, spaces, or hyphens), a year from 1 to 5, and a short alphanumeric section.',
+            ], 422);
         }
 
         try {
@@ -160,6 +164,111 @@ if ($request_method === 'POST') {
         students_json_response(['success' => true, 'message' => 'Student blacklisted. All CSC services are now blocked.']);
     }
 
+    if ($action === 'blacklist_class') {
+        $program = normalize_program(posted_string('program'));
+        $year_level = normalize_year_level(posted_string('year_level'));
+        $section = normalize_section(posted_string('section'));
+        $offense_type = posted_string('offense_type');
+        $officer_name = posted_string('officer_name');
+        $offense_labels = [
+            'unpaid_fee' => 'Unpaid fee',
+            'item_damage_or_loss' => 'Item damage or loss',
+            'overdue_items' => 'Overdue items',
+            'misconduct' => 'Misconduct',
+            'other' => 'Other',
+        ];
+
+        if (!is_valid_program($program) ||
+            !in_array($year_level, ['1', '2', '3', '4', '5'], true) ||
+            preg_match('/^[A-Z0-9]{1,10}$/', $section) !== 1 ||
+            !isset($offense_labels[$offense_type]) ||
+            $officer_name === '' || mb_strlen($officer_name) > 100) {
+            students_json_response([
+                'error' => 'Provide a valid program, year (1–5), section, offense, and officer name.',
+            ], 422);
+        }
+
+        $class_label = format_student_class($program, $year_level, $section);
+        $reason = 'Class blacklist: ' . $class_label . ' — ' . $offense_labels[$offense_type];
+        try {
+            $pdo->beginTransaction();
+            $class_students = $pdo->prepare(
+                'SELECT student_no, program, year_level, section
+                 FROM students
+                 WHERE UPPER(TRIM(program)) = ? AND UPPER(TRIM(section)) = ?
+                 ORDER BY student_no'
+            );
+            $class_students->execute([$program, $section]);
+            $student_candidates = array_values(array_filter(
+                $class_students->fetchAll(),
+                static function (array $student) use ($year_level): bool {
+                    return normalize_year_level((string)$student['year_level']) === $year_level;
+                }
+            ));
+            if (!$student_candidates) {
+                $pdo->rollBack();
+                students_json_response(['error' => 'No students were found in class ' . $class_label . '.'], 404);
+            }
+
+            $lock_student = $pdo->prepare(
+                'SELECT program, year_level, section FROM students WHERE student_no = ? FOR UPDATE'
+            );
+            $active_check = $pdo->prepare(
+                'SELECT blacklist_id FROM student_blacklist
+                 WHERE student_number = ? AND is_active = 1
+                 ORDER BY blacklisted_at DESC, blacklist_id DESC
+                 LIMIT 1 FOR UPDATE'
+            );
+            $insert = $pdo->prepare(
+                'INSERT INTO student_blacklist
+                    (student_number, reason, offense_type, blacklisted_by, is_active)
+                 VALUES (?, ?, ?, ?, 1)'
+            );
+            $added = 0;
+            $skipped = 0;
+            $matched = 0;
+            foreach ($student_candidates as $candidate) {
+                $student_number = (string)$candidate['student_no'];
+                $lock_student->execute([$student_number]);
+                $student = $lock_student->fetch();
+                if ($student === false ||
+                    normalize_program((string)$student['program']) !== $program ||
+                    normalize_year_level((string)$student['year_level']) !== $year_level ||
+                    normalize_section((string)$student['section']) !== $section) {
+                    continue;
+                }
+                $matched++;
+                $active_check->execute([$student_number]);
+                if ($active_check->fetchColumn() !== false) {
+                    $skipped++;
+                    continue;
+                }
+                $insert->execute([$student_number, $reason, $offense_type, $officer_name]);
+                $added++;
+            }
+            if ($matched === 0) {
+                $pdo->rollBack();
+                students_json_response(['error' => 'No students were found in class ' . $class_label . '.'], 404);
+            }
+            $pdo->commit();
+        } catch (PDOException $exception) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            error_log('Student class blacklist update failed: ' . $exception->getMessage());
+            students_json_response(['error' => 'Unable to blacklist this class right now. No partial changes were saved.'], 500);
+        }
+
+        students_json_response([
+            'success' => true,
+            'class' => $class_label,
+            'added' => $added,
+            'skipped' => $skipped,
+            'message' => $added . ' student(s) blacklisted in class ' . $class_label .
+                ($skipped ? '; ' . $skipped . ' already blacklisted student(s) were skipped.' : '.'),
+        ]);
+    }
+
     if ($action === 'lift') {
         $blacklist_id = filter_var($_POST['blacklist_id'] ?? null, FILTER_VALIDATE_INT);
         $officer_name = posted_string('officer_name');
@@ -200,7 +309,6 @@ if (empty($_SESSION['students_csrf_token'])) {
     $_SESSION['students_csrf_token'] = bin2hex(random_bytes(32));
 }
 $csrf_token = $_SESSION['students_csrf_token'];
-$masterlist_imported = (int)$pdo->query('SELECT COUNT(*) FROM import_log')->fetchColumn() > 0;
 $base = '../../';
 $page_title = 'Students';
 include '../../includes/header.php';
@@ -371,7 +479,8 @@ include '../../includes/header.php';
         <p>Search, register, and manage student service access.</p>
       </div>
       <div class="d-flex gap-2 flex-wrap">
-        <button class="btn btn-outline-dark<?php echo $masterlist_imported ? ' d-none' : ''; ?>" type="button" id="importStudentsButton" data-bs-toggle="modal" data-bs-target="#importStudentsModal">
+        <button class="btn btn-outline-danger" type="button" data-bs-toggle="modal" data-bs-target="#blacklistClassModal">Blacklist a Class</button>
+        <button class="btn btn-outline-dark" type="button" id="importStudentsButton" data-bs-toggle="modal" data-bs-target="#importStudentsModal">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4m0 0L8 8m4-4 4 4"/><path d="M4 16v4h16v-4"/></svg>
           Import CSV
         </button>
@@ -406,7 +515,7 @@ include '../../includes/header.php';
       <div class="st-search">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
         <label for="studentSearch" class="visually-hidden">Search students</label>
-        <input type="search" id="studentSearch" class="form-control" placeholder="Search number, name, program, year, or section">
+        <input type="search" id="studentSearch" class="form-control" placeholder="Search number, name, or class (e.g. BSIT 4-1)">
       </div>
       <label for="studentPageSize" class="visually-hidden">Students per page</label>
       <select id="studentPageSize" class="form-select">
@@ -415,6 +524,7 @@ include '../../includes/header.php';
         <option value="50">50 per page</option>
       </select>
     </div>
+    <p class="small text-secondary mt-2">Existing full program names are not automatically mapped to abbreviations; use an approved abbreviation when updating those records.</p>
 
     <div class="table-wrap">
       <table class="st-table student-table">
@@ -422,8 +532,7 @@ include '../../includes/header.php';
           <tr>
             <th scope="col" data-col="student_no"><button type="button" class="student-sort" data-sort="student_no">Student number</button></th>
             <th scope="col" data-col="full_name"><button type="button" class="student-sort" data-sort="full_name">Name</button></th>
-            <th scope="col" data-col="program"><button type="button" class="student-sort" data-sort="program">Program</button></th>
-            <th scope="col" data-col="year_section"><button type="button" class="student-sort" data-sort="year_section">Year and section</button></th>
+            <th scope="col" data-col="student_class"><button type="button" class="student-sort" data-sort="student_class">Class</button></th>
             <th scope="col">Actions</th>
           </tr>
         </thead>
@@ -449,7 +558,7 @@ include '../../includes/header.php';
       </div>
       <div class="modal-body">
         <div id="importChooseStep">
-          <p class="text-secondary">Step A · Choose a UTF-8 or Excel CSV file (maximum 5 MB and 5,000 rows).</p>
+          <p class="text-secondary">Step A · Choose a UTF-8 or Excel CSV file (maximum 5 MB and 5,000 rows). Program abbreviations may contain spaces or hyphens, such as BSBA HRM or DIT - Ladderize. A combined class column such as “BSIT 4-1” is also accepted.</p>
           <label for="studentsCsvFile" class="st-import-dropzone w-100" id="studentsCsvDropzone">
             <strong>Drop your CSV file here or choose a file</strong>
             <span class="d-block small text-secondary mt-2" id="studentsCsvFilename">CSV only · up to 5 MB</span>
@@ -492,7 +601,7 @@ include '../../includes/header.php';
           </div>
           <div class="st-import-preview table-responsive">
             <table class="table table-sm align-middle">
-              <thead><tr><th>Row</th><th>Student number</th><th>Name</th><th>Program</th><th>Year</th><th>Section</th><th id="studentsImportFinalHeader">Reason</th></tr></thead>
+              <thead><tr><th>Row</th><th>Student number</th><th>Name</th><th>Program</th><th>Year (1–5)</th><th>Section</th><th id="studentsImportFinalHeader">Reason</th></tr></thead>
               <tbody id="studentsImportPreviewRows"></tbody>
             </table>
           </div>
@@ -551,22 +660,22 @@ include '../../includes/header.php';
             </div>
             <div class="col-md-6">
               <label for="registerProgram" class="form-label">Program</label>
-              <input class="form-control" id="registerProgram" name="program" type="text" maxlength="100" placeholder="e.g. BSIT" required>
-              <div class="invalid-feedback">Enter the student’s program.</div>
+              <input class="form-control" id="registerProgram" name="program" type="text" maxlength="20" pattern="[A-Za-z0-9]+(?:\s+[A-Za-z0-9]+|\s*-\s*[A-Za-z0-9]+)*" placeholder="e.g. BSIT, BSBA HRM, DIT - Ladderize" required>
+              <div class="invalid-feedback">Use letters and numbers, with spaces or hyphens if needed (e.g. BSBA HRM).</div>
             </div>
             <div class="col-md-3">
-              <label for="registerYearLevel" class="form-label">Year Level</label>
+              <label for="registerYearLevel" class="form-label">Year (1–5)</label>
               <select class="form-select" id="registerYearLevel" name="year_level" required>
                 <option value="">Select year</option>
-                <option value="1">1st</option><option value="2">2nd</option>
-                <option value="3">3rd</option><option value="4">4th</option><option value="5">5th</option>
+                <option value="1">1</option><option value="2">2</option>
+                <option value="3">3</option><option value="4">4</option><option value="5">5</option>
               </select>
               <div class="invalid-feedback">Select the year level.</div>
             </div>
             <div class="col-md-3">
               <label for="registerSection" class="form-label">Section</label>
-              <input class="form-control" id="registerSection" name="section" type="text" maxlength="20" required>
-              <div class="invalid-feedback">Enter the student’s section.</div>
+              <input class="form-control" id="registerSection" name="section" type="text" maxlength="10" pattern="[A-Za-z0-9]{1,10}" placeholder="e.g. 1 or A" required>
+              <div class="invalid-feedback">Enter a short section using letters and numbers.</div>
             </div>
           </div>
         </div>
@@ -616,6 +725,58 @@ include '../../includes/header.php';
   </div>
 </div>
 
+<div class="modal fade st-modal" id="blacklistClassModal" tabindex="-1" aria-labelledby="blacklistClassTitle" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content">
+      <form id="blacklistClassForm">
+        <div class="modal-header">
+          <h2 class="modal-title fs-5" id="blacklistClassTitle">Blacklist a Class</h2>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <div class="modal-body">
+          <div class="alert alert-error d-none" id="blacklistClassError" role="alert"></div>
+          <p class="text-secondary">This creates an individual blacklist-history entry for each active student in the class. Students already blacklisted are skipped.</p>
+          <div class="row g-3">
+            <div class="col-12">
+              <label for="blacklistClassProgram" class="form-label">Program (abbreviation)</label>
+              <input class="form-control" id="blacklistClassProgram" name="program" type="text" maxlength="20" pattern="[A-Za-z0-9]+(?:\s+[A-Za-z0-9]+|\s*-\s*[A-Za-z0-9]+)*" placeholder="e.g. BSIT, BSBA HRM, DIT - Ladderize" required>
+            </div>
+            <div class="col-6">
+              <label for="blacklistClassYear" class="form-label">Year (1–5)</label>
+              <select class="form-select" id="blacklistClassYear" name="year_level" required>
+                <option value="">Select year</option>
+                <option value="1">1</option><option value="2">2</option>
+                <option value="3">3</option><option value="4">4</option><option value="5">5</option>
+              </select>
+            </div>
+            <div class="col-6">
+              <label for="blacklistClassSection" class="form-label">Section</label>
+              <input class="form-control" id="blacklistClassSection" name="section" type="text" maxlength="10" pattern="[A-Za-z0-9]{1,10}" placeholder="e.g. 1 or A" required>
+            </div>
+          </div>
+          <div class="small text-secondary mt-2" id="blacklistClassPreview" aria-live="polite">Enter a class to preview its current students.</div>
+          <input type="hidden" name="action" value="blacklist_class">
+          <label for="blacklistClassOffense" class="form-label mt-3">Offense Type</label>
+          <select class="form-select" id="blacklistClassOffense" name="offense_type" required>
+            <option value="">Select offense</option>
+            <option value="unpaid_fee">Unpaid fee</option>
+            <option value="item_damage_or_loss">Item damage or loss</option>
+            <option value="overdue_items">Overdue items</option>
+            <option value="misconduct">Misconduct</option>
+            <option value="other">Other</option>
+          </select>
+          <label for="blacklistClassOfficer" class="form-label mt-3">Officer’s Name</label>
+          <input class="form-control" id="blacklistClassOfficer" name="officer_name" type="text" maxlength="100" value="<?php echo htmlspecialchars((string)($_SESSION['full_name'] ?? ''), ENT_QUOTES, 'UTF-8'); ?>" required>
+        </div>
+        <div class="modal-footer">
+          <button class="btn btn-outline" type="button" data-bs-dismiss="modal">Cancel</button>
+          <button class="btn btn-danger" type="submit" id="blacklistClassSubmit">Blacklist Class</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+
 <div class="modal fade st-modal" id="blacklistHistoryModal" tabindex="-1" aria-labelledby="blacklistHistoryTitle" aria-hidden="true">
   <div class="modal-dialog modal-dialog-centered modal-lg">
     <div class="modal-content">
@@ -645,6 +806,7 @@ include '../../includes/header.php';
 </div>
 
 <script src="<?php echo $base; ?>assets/js/student-scan.js"></script>
+<script src="<?php echo $base; ?>assets/js/student-card.js"></script>
 <script>
 document.addEventListener('DOMContentLoaded', function () {
 (function () {
@@ -658,13 +820,13 @@ document.addEventListener('DOMContentLoaded', function () {
   var sortDirection = 1;
   var registerModal = bootstrap.Modal.getOrCreateInstance(document.getElementById('registerStudentModal'));
   var blacklistModal = bootstrap.Modal.getOrCreateInstance(document.getElementById('blacklistStudentModal'));
+  var blacklistClassModal = bootstrap.Modal.getOrCreateInstance(document.getElementById('blacklistClassModal'));
   var historyModal = bootstrap.Modal.getOrCreateInstance(document.getElementById('blacklistHistoryModal'));
   var importModal = bootstrap.Modal.getOrCreateInstance(document.getElementById('importStudentsModal'));
   var importFile = null;
   var importPreview = null;
   var importMapping = null;
   var importHasNameParts = false;
-  var importAvailable = <?php echo $masterlist_imported ? 'false' : 'true'; ?>;
   var importTab = 'rejected';
   var importPage = 1;
   var importReasonFilter = '';
@@ -677,10 +839,18 @@ document.addEventListener('DOMContentLoaded', function () {
     options = options || {};
     options.headers = Object.assign({}, options.headers || {}, { 'X-CSRF-Token': csrfToken });
     return fetch(url, options).then(function (response) {
-        if ((response.headers.get('content-type') || '').indexOf('application/json') === -1) {
-          throw new Error('The request returned an unexpected response. Refresh the page and try again.');
+      if (response.redirected) {
+        var redirectUrl = new URL(response.url, window.location.href);
+        if (redirectUrl.origin === window.location.origin &&
+            /\/(?:login|pin)\.php$/i.test(redirectUrl.pathname)) {
+          window.location.assign(redirectUrl.href);
+          throw new Error('Your login or PIN session expired. Redirecting you to secure access.');
         }
-        return response.json().then(function (payload) {
+      }
+      if ((response.headers.get('content-type') || '').indexOf('application/json') === -1) {
+        throw new Error('The server returned an unexpected page. Refresh and try again.');
+      }
+      return response.json().then(function (payload) {
         if (!response.ok) {
           var error = new Error(payload.error || 'The request could not be completed.');
           error.payload = payload;
@@ -796,8 +966,9 @@ document.addEventListener('DOMContentLoaded', function () {
       ['student_no', 'Student number', true],
       ['full_name', 'Name', true],
       ['program', 'Program', false],
-      ['year_level', 'Year', false],
+      ['year_level', 'Year (1–5)', false],
       ['section', 'Section', false],
+      ['class', 'Class (e.g. BSIT 4-1)', false],
       ['contact', 'Contact', false]
     ].forEach(function (field) {
       container.appendChild(mappingSelect(field[0], field[1], field[2], payload.headers, importMapping[field[0]]));
@@ -993,18 +1164,19 @@ document.addEventListener('DOMContentLoaded', function () {
   }
 
   function downloadRejectedCsv(rows) {
-    var lines = [['file_row', 'student_number', 'name', 'program', 'year', 'section', 'contact', 'reason']].concat(rows.map(function (row) {
+    var lines = [['file_row', 'student_number', 'name', 'program', 'year', 'section', 'class', 'contact', 'reason']].concat(rows.map(function (row) {
       var original = row.original || {
         student_no: row.student_no,
         full_name: row.full_name,
         program: row.program,
         year_level: row.year_level,
         section: row.section,
+        class: '',
         contact: ''
       };
       return [
         row.file_row, original.student_no, original.full_name, original.program,
-        original.year_level, original.section, original.contact, row.reason
+        original.year_level, original.section, original.class, original.contact, row.reason
       ];
     })).map(function (line) {
       return line.map(safeCsvCell).join(',');
@@ -1159,8 +1331,6 @@ document.addEventListener('DOMContentLoaded', function () {
       var resultText = 'Import complete: ' + counts.added + ' added, ' + counts.updated +
         ' updated, ' + counts.skipped + ' skipped, ' + counts.rejected + ' rejected.';
       document.getElementById('studentsImportResult').textContent = resultText;
-      importAvailable = false;
-      document.getElementById('importStudentsButton').classList.add('d-none');
       var rejectedButton = document.getElementById('downloadRejectedRows');
       rejectedButton._rejectedRows = payload.rejected_rows || [];
       var resultRejectedButton = document.getElementById('downloadRejectedRowsResult');
@@ -1175,10 +1345,6 @@ document.addEventListener('DOMContentLoaded', function () {
     }).catch(function (error) {
       setImportError(error.message);
       if (window.notify) window.notify.error('Import failed', error.message);
-      if (error.payload && error.payload.imported) {
-        importAvailable = false;
-        document.getElementById('importStudentsButton').classList.add('d-none');
-      }
       button.disabled = false;
     }).finally(function () {
       button.querySelector('.spinner-border').classList.add('d-none');
@@ -1204,7 +1370,7 @@ document.addEventListener('DOMContentLoaded', function () {
   });
 
   function studentSortValue(student, key) {
-    if (key === 'year_section') return student.year_level + ' ' + student.section;
+    if (key === 'student_class') return window.formatStudentClass(student.program, student.year_level, student.section);
     return escapeText(student[key]).toLocaleLowerCase();
   }
 
@@ -1214,7 +1380,8 @@ document.addEventListener('DOMContentLoaded', function () {
       return (studentList === 'blacklisted' ? !!student.blacklist_id : !student.blacklist_id) &&
         (!term || [
         student.student_no, student.full_name, student.program, student.year_level,
-        student.section
+        student.section, student.year_level + '-' + student.section,
+        window.formatStudentClass(student.program, student.year_level, student.section)
       ].join(' ').toLocaleLowerCase().indexOf(term) !== -1);
     }).sort(function (first, second) {
       return studentSortValue(first, sortKey).localeCompare(studentSortValue(second, sortKey), undefined, { numeric: true }) * sortDirection;
@@ -1270,7 +1437,7 @@ document.addEventListener('DOMContentLoaded', function () {
     if (!results.length) {
       var empty = document.createElement('tr');
       var emptyCell = document.createElement('td');
-      emptyCell.colSpan = 5;
+      emptyCell.colSpan = 4;
       emptyCell.className = 'st-empty';
       emptyCell.textContent = document.getElementById('studentSearch').value.trim()
         ? 'No ' + (studentList === 'blacklisted' ? 'blacklisted' : 'active') + ' students match your search.'
@@ -1304,8 +1471,7 @@ document.addEventListener('DOMContentLoaded', function () {
         nameCell.appendChild(person);
         row.appendChild(nameCell);
 
-        makeCell(row, student.program);
-        makeCell(row, 'Year ' + student.year_level + (student.section ? ' · ' + student.section : ''));
+        makeCell(row, window.formatStudentClass(student.program, student.year_level, student.section));
 
         var actions = document.createElement('td');
         var actionWrap = document.createElement('div');
@@ -1342,8 +1508,6 @@ document.addEventListener('DOMContentLoaded', function () {
   function refreshStudents() {
     return apiRequest('list.php?action=list').then(function (payload) {
       students = payload.students;
-      importAvailable = payload.masterlist_imported !== true;
-      document.getElementById('importStudentsButton').classList.toggle('d-none', !importAvailable);
       renderStudents();
     });
   }
@@ -1353,7 +1517,7 @@ document.addEventListener('DOMContentLoaded', function () {
     body.replaceChildren();
     var row = document.createElement('tr');
     var cell = document.createElement('td');
-    cell.colSpan = 5;
+    cell.colSpan = 4;
     cell.className = 'st-empty text-danger';
     cell.textContent = 'Unable to load students: ' + error.message;
     row.appendChild(cell);
@@ -1361,8 +1525,8 @@ document.addEventListener('DOMContentLoaded', function () {
   }
 
   function summaryText(student) {
-    return student.student_no + ' · ' + student.full_name + ' · ' + student.program +
-      ' · Year ' + student.year_level + ', Section ' + (student.section || '—');
+    return student.student_no + ' · ' + student.full_name + ' · ' +
+      window.formatStudentClass(student.program, student.year_level, student.section);
   }
 
   function openBlacklist(student) {
@@ -1373,6 +1537,62 @@ document.addEventListener('DOMContentLoaded', function () {
     document.getElementById('blacklistedBy').value = <?php echo json_encode((string)($_SESSION['full_name'] ?? '')); ?>;
     clearFormError(document.getElementById('blacklistStudentError'));
     blacklistModal.show();
+  }
+
+  function getClassBlacklistCounts() {
+    var program = window.normalizeStudentProgram(document.getElementById('blacklistClassProgram').value);
+    var yearLevel = document.getElementById('blacklistClassYear').value.trim();
+    var section = document.getElementById('blacklistClassSection').value.trim()
+      .replace(/^section\s+/i, '').toLocaleUpperCase();
+    if (!window.isValidStudentProgram(program) ||
+        !['1', '2', '3', '4', '5'].includes(yearLevel) ||
+        !/^[A-Z0-9]{1,10}$/.test(section)) {
+      return null;
+    }
+
+    var matches = students.filter(function (student) {
+      var studentYear = String(student.year_level || '').trim()
+        .replace(/^(?:year\s*)?([1-5])(?:st|nd|rd|th)?$/i, '$1');
+      var studentSection = String(student.section || '').trim()
+        .replace(/^section\s+/i, '').toLocaleUpperCase();
+      return window.normalizeStudentProgram(student.program) === program &&
+        studentYear === yearLevel && studentSection === section;
+    });
+    var activeCount = matches.filter(function (student) { return !student.blacklist_id; }).length;
+    return {
+      classLabel: window.formatStudentClass(program, yearLevel, section),
+      total: matches.length,
+      active: activeCount,
+      alreadyBlacklisted: matches.length - activeCount
+    };
+  }
+
+  function updateClassBlacklistPreview() {
+    var preview = document.getElementById('blacklistClassPreview');
+    var counts = getClassBlacklistCounts();
+    if (!counts) {
+      preview.textContent = 'Enter a program, year, and section to preview its current students.';
+      return;
+    }
+    preview.textContent = counts.classLabel + ' — ' + counts.active + ' active student(s) will be affected; ' +
+      counts.alreadyBlacklisted + ' already blacklisted student(s) will be skipped.';
+  }
+
+  function submitClassBlacklist(form) {
+    var submit = document.getElementById('blacklistClassSubmit');
+    submit.disabled = true;
+    submit.textContent = 'Blacklisting…';
+    apiRequest('list.php', formOptions(form)).then(function (payload) {
+      blacklistClassModal.hide();
+      window.notify.success('Class blacklisted', payload.message);
+      return refreshStudents().catch(showTableError);
+    }).catch(function (error) {
+      showFormError(document.getElementById('blacklistClassError'), error.message);
+      window.notify.error('Class could not be blacklisted', error.message || 'Unable to blacklist this class.');
+    }).finally(function () {
+      submit.disabled = false;
+      submit.textContent = 'Blacklist Class';
+    });
   }
 
   function appendHistoryRecord(container, record) {
@@ -1483,6 +1703,22 @@ document.addEventListener('DOMContentLoaded', function () {
     document.getElementById('blacklistStudentForm').reset();
     clearFormError(document.getElementById('blacklistStudentError'));
   });
+  document.getElementById('blacklistClassModal').addEventListener('shown.bs.modal', function () {
+    updateClassBlacklistPreview();
+    refreshStudents().then(updateClassBlacklistPreview).catch(function (error) {
+      document.getElementById('blacklistClassPreview').textContent =
+        'Unable to refresh the student list: ' + error.message;
+    });
+  });
+  document.getElementById('blacklistClassModal').addEventListener('hidden.bs.modal', function () {
+    document.getElementById('blacklistClassForm').reset();
+    clearFormError(document.getElementById('blacklistClassError'));
+    updateClassBlacklistPreview();
+  });
+  ['blacklistClassProgram', 'blacklistClassYear', 'blacklistClassSection'].forEach(function (id) {
+    document.getElementById(id).addEventListener('input', updateClassBlacklistPreview);
+    document.getElementById(id).addEventListener('change', updateClassBlacklistPreview);
+  });
 
   var studentNumberInput = document.getElementById('registerStudentNumber');
   var studentNumberError = document.getElementById('registerStudentNumberError');
@@ -1504,19 +1740,28 @@ document.addEventListener('DOMContentLoaded', function () {
     var submit = document.getElementById('registerStudentSubmit');
     var errorBox = document.getElementById('registerStudentError');
     clearFormError(errorBox);
+    studentNumberInput.value = window.normalizeStudentNumber(studentNumberInput.value);
+    form.elements.program.value = window.normalizeStudentProgram(form.elements.program.value);
+    form.elements.section.value = form.elements.section.value.trim()
+      .replace(/^section\s+/i, '').toLocaleUpperCase();
     if (!form.reportValidity()) {
-      window.notify.error('Check the student details', 'Complete the required fields with valid values.');
+      if (!/^\d{4}-\d{5}-BN-\d$/.test(studentNumberInput.value)) {
+        studentNumberInput.classList.add('is-invalid');
+        studentNumberError.textContent = 'Student number must match 0000-00000-BN-0.';
+      }
+      var validationMessage = 'Complete the required fields and check the student number format.';
+      showFormError(errorBox, validationMessage);
+      window.notify.error('Check the student details', validationMessage);
       return;
     }
     submit.disabled = true;
     var normalized = window.normalizeStudentNumber(studentNumberInput.value);
-    studentNumberInput.value = normalized;
     apiRequest('list.php', formOptions(form)).then(function (payload) {
       registerModal.hide();
       var registeredStudent = {
         student_no: normalized,
         full_name: form.elements.full_name.value,
-        program: form.elements.program.value,
+        program: window.normalizeStudentProgram(form.elements.program.value),
         year_level: form.elements.year_level.value,
         section: form.elements.section.value
       };
@@ -1525,12 +1770,11 @@ document.addEventListener('DOMContentLoaded', function () {
       studentNumberInput.classList.remove('is-valid', 'is-invalid');
       return refreshStudents().catch(showTableError);
     }).catch(function (error) {
+      showFormError(errorBox, error.message || 'Unable to register the student.');
       if (error.payload && error.payload.field === 'student_no') {
         studentNumberInput.classList.add('is-invalid');
         studentNumberError.textContent = error.message;
         studentNumberInput.setCustomValidity(error.message);
-      } else {
-        showFormError(errorBox, error.message);
       }
       window.notify.error('Student could not be registered', error.message || 'Unable to register the student.');
     }).finally(function () {
@@ -1579,6 +1823,56 @@ document.addEventListener('DOMContentLoaded', function () {
       window.notify.error('Student could not be blacklisted', error.message || 'Unable to blacklist the student.');
     }).finally(function () {
       setButtonBusy(submit, false);
+    });
+  });
+
+  document.getElementById('blacklistClassForm').addEventListener('submit', function (event) {
+    event.preventDefault();
+    var form = event.currentTarget;
+    if (form.dataset.confirmed === 'true') {
+      delete form.dataset.confirmed;
+      submitClassBlacklist(form);
+      return;
+    }
+    if (form.dataset.confirming === 'true') return;
+
+    form.elements.program.value = window.normalizeStudentProgram(form.elements.program.value);
+    form.elements.section.value = form.elements.section.value.trim()
+      .replace(/^section\s+/i, '').toLocaleUpperCase();
+    if (!form.reportValidity()) {
+      window.notify.error('Check the class details', 'Provide a valid program, year, section, offense, and officer name.');
+      return;
+    }
+    var counts = getClassBlacklistCounts();
+    if (!counts || counts.total === 0) {
+      var noMatchMessage = 'No students currently match this class. Refresh the page and check the class details.';
+      showFormError(document.getElementById('blacklistClassError'), noMatchMessage);
+      window.notify.info('No students found', noMatchMessage);
+      return;
+    }
+    if (counts.active === 0) {
+      window.notify.info('No active students to blacklist', counts.classLabel + ' is already fully blacklisted.');
+      return;
+    }
+
+    form.dataset.confirming = 'true';
+    window.notify.confirm({
+      title: 'Blacklist this entire class?',
+      text: counts.active + ' active student(s) in ' + counts.classLabel +
+        ' will be blocked from all CSC services. ' + counts.alreadyBlacklisted +
+        ' already blacklisted student(s) will be skipped.',
+      confirmText: 'Blacklist class',
+      cancelText: 'Cancel',
+      danger: true
+    }).then(function (confirmed) {
+      form.dataset.confirming = 'false';
+      if (confirmed) {
+        form.dataset.confirmed = 'true';
+        form.requestSubmit();
+      }
+    }).catch(function (error) {
+      form.dataset.confirming = 'false';
+      window.notify.error('Confirmation failed', error.message || 'Unable to confirm this class blacklist.');
     });
   });
 

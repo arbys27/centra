@@ -78,8 +78,17 @@ if ($method === 'GET' && $action === 'records') {
          ORDER BY records.date_time DESC, records.id DESC"
     );
     $query->execute($params);
+    $records = $query->fetchAll();
+    foreach ($records as &$record) {
+        $record['class_label'] = format_student_class(
+            (string)$record['program'],
+            (string)$record['year_level'],
+            (string)($record['section'] ?? '')
+        );
+    }
+    unset($record);
     header('Content-Type: application/json; charset=utf-8');
-    echo json_encode(['records' => $query->fetchAll()], JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+    echo json_encode(['records' => $records], JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
     exit;
 }
 
@@ -132,7 +141,7 @@ include '../../includes/header.php';
     <form id="printRecordsFilters" class="printan-record-filters">
       <div>
         <label for="recordsSearch" class="form-label">Search records</label>
-        <input class="form-control" type="search" id="recordsSearch" placeholder="Student number, name, program, or year/section">
+        <input class="form-control" type="search" id="recordsSearch" placeholder="Student number, name, or class (e.g. BSIT 4-1)">
       </div>
       <div>
         <label for="recordsFrom" class="form-label">From</label>
@@ -159,9 +168,9 @@ include '../../includes/header.php';
     <div class="table-wrap">
       <table class="table table-hover align-middle printan-record-table" id="printRecordsTable">
         <thead>
-          <tr><th>Date / Time</th><th>Student Number</th><th>Name</th><th>Program</th><th>Year</th><th>Section</th><th>Color</th><th>Own Paper</th><th>Amount</th></tr>
+          <tr><th>Date / Time</th><th>Student Number</th><th>Name</th><th>Class</th><th>Color</th><th>Own Paper</th><th>Amount</th></tr>
         </thead>
-        <tbody id="printRecordsBody"><tr><td colspan="9" class="pr-state">Loading records…</td></tr></tbody>
+        <tbody id="printRecordsBody"><tr><td colspan="7" class="pr-state">Loading records…</td></tr></tbody>
       </table>
     </div>
     <div class="printan-pagination">
@@ -180,7 +189,7 @@ include '../../includes/header.php';
 document.addEventListener('DOMContentLoaded', function () {
   'use strict';
   var TODAY = <?php echo json_encode($today); ?>;
-  var COLUMN_COUNT = 9;
+  var COLUMN_COUNT = 7;
   var records = [];
   var page = 1;
   var pageSize = 10;
@@ -203,7 +212,8 @@ document.addEventListener('DOMContentLoaded', function () {
     return records.filter(function (record) {
       return !query || [
         record.student_no, record.full_name, record.program, record.year_level,
-        record.section, flag(record.is_colored) ? 'colored color' : 'black and white b&w',
+        record.section, record.class_label, record.year_level + '-' + record.section,
+        flag(record.is_colored) ? 'colored color' : 'black and white b&w',
         flag(record.own_paper) ? 'own paper brought' : 'csc paper'
       ].join(' ').toLocaleLowerCase().includes(query);
     });
@@ -276,9 +286,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
         makeCell(row, 'Student Number').textContent = record.student_no || '—';
         makeCell(row, 'Name').textContent = record.full_name || '—';
-        makeCell(row, 'Program').textContent = record.program || '—';
-        makeCell(row, 'Year').textContent = record.year_level || '—';
-        makeCell(row, 'Section').textContent = record.section || '—';
+        makeCell(row, 'Class').textContent = record.class_label || '—';
         makeCell(row, 'Color').appendChild(span('pr-color', flag(record.is_colored) ? 'Colored' : 'B&W'));
         makeCell(row, 'Own Paper').textContent = flag(record.own_paper) ? 'Brought own' : 'CSC paper';
         makeCell(row, 'Amount', 'is-amount').textContent = money(record.amount_paid);
@@ -408,9 +416,7 @@ document.addEventListener('DOMContentLoaded', function () {
         record.date_time,
         record.student_no,
         record.full_name,
-        record.program,
-        record.year_level,
-        record.section,
+        record.class_label,
         flag(record.is_colored) ? 'Colored' : 'B&W',
         flag(record.own_paper) ? 'Brought own' : 'CSC paper',
         money(record.amount_paid)
@@ -424,7 +430,7 @@ document.addEventListener('DOMContentLoaded', function () {
       return window.exportTablePdf({
         title: 'Printan ng Bayan Records',
         subtitle: subtitle,
-        columns: ['Date / Time', 'Student Number', 'Name', 'Program', 'Year', 'Section', 'Color', 'Own Paper', 'Amount'],
+        columns: ['Date / Time', 'Student Number', 'Name', 'Class', 'Color', 'Own Paper', 'Amount'],
         rows: rows,
         filename: 'printan-records.pdf',
         orientation: 'portrait',
@@ -432,12 +438,10 @@ document.addEventListener('DOMContentLoaded', function () {
           0: { cellWidth: 25 },
           1: { cellWidth: 25 },
           2: { cellWidth: 29 },
-          3: { cellWidth: 23 },
-          4: { cellWidth: 14 },
-          5: { cellWidth: 17 },
-          6: { cellWidth: 16 },
-          7: { cellWidth: 22 },
-          8: { cellWidth: 20 }
+          3: { cellWidth: 24 },
+          4: { cellWidth: 18 },
+          5: { cellWidth: 25 },
+          6: { cellWidth: 22 }
         }
       });
     }).catch(function (error) {

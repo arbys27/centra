@@ -180,6 +180,23 @@ body {
 .scan-button:hover, .scan-button:focus { background: #3b3b3b; }
 .scan-button:disabled { background: #555; }
 
+.manual-registration {
+  margin-top: 22px;
+  padding: 18px;
+  border: 1px solid var(--hairline);
+  border-radius: 6px;
+  background: var(--panel);
+  text-align: left;
+}
+
+.manual-registration-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.manual-registration-heading h3 { margin: 4px 0 0; color: var(--ink); font-size: 16px; }
+.manual-registration-hint { margin: 8px 0 15px; color: var(--muted); font-size: 12px; }
+.manual-registration-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.manual-registration-form .form-control, .manual-registration-form .form-select { margin-top: 5px; min-height: 39px; font-size: 13px; font-weight: 400; }
+.manual-registration-actions { grid-column: 1 / -1; display: flex; justify-content: flex-end; }
+.manual-registration-actions .scan-button { min-height: 42px; }
+
 .setup-notice {
   margin-top: 15px;
   color: var(--signal-alert);
@@ -311,6 +328,8 @@ body {
   .scanner-form { grid-template-columns: 1fr; }
   .scan-button { min-height: 46px; }
   .scan-input { font-size: 17px; }
+  .manual-registration-form { grid-template-columns: 1fr; }
+  .manual-registration-actions { grid-column: auto; }
   .board-heading h2 { font-size: 18px; }
 }
 

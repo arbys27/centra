@@ -63,7 +63,9 @@ document.addEventListener('DOMContentLoaded', function () {
     var link = document.getElementById('iskolendNavLink');
     if (!link) return;
     function refreshIskolendOverdueBadge() {
-        fetch(<?php echo json_encode($base . 'modules/iskolend/overdue_count.php', JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP); ?>)
+        fetch(<?php echo json_encode($base . 'modules/iskolend/overdue_count.php', JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP); ?>, {
+            headers: { 'X-Requested-With': 'XMLHttpRequest' }
+        })
             .then(function (response) {
                 if (!response.ok) throw new Error('Overdue count request failed.');
                 return response.json();

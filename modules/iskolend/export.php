@@ -21,8 +21,11 @@ $returned_late_expression = iskolend_returned_late_sql('b');
 $deadline = get_iskolend_return_deadline(get_pdo_connection());
 $stmt = $conn->prepare(
     "SELECT b.*, {$overdue_expression} AS overdue, {$days_late_expression} AS days_late,
-            {$returned_late_expression} AS returned_late
-     FROM iskolend_borrow b WHERE $where ORDER BY b.date_borrowed ASC"
+            {$returned_late_expression} AS returned_late,
+            COALESCE(NULLIF(b.section, ''), s.section, '') AS section
+     FROM iskolend_borrow b
+     LEFT JOIN students s ON s.student_no = b.student_no
+     WHERE $where ORDER BY b.date_borrowed ASC"
 );
 if ($params) {
     $stmt->bind_param($types, ...$params);
@@ -33,7 +36,11 @@ $rows = [];
 while ($row = $result->fetch_assoc()) {
     $rows[] = [
         $row['full_name'] . ' (' . $row['student_no'] . ')',
-        $row['program'] . ' / ' . $row['year_level'],
+        format_student_class(
+            (string)$row['program'],
+            (string)$row['year_level'],
+            (string)$row['section']
+        ),
         $row['item_name'],
         (int)($row['quantity'] ?? $row['qty_borrowed']),
         date('M j, Y g:i A', strtotime($row['date_borrowed'])),
@@ -63,7 +70,7 @@ while ($row = $result->fetch_assoc()) {
       window.exportTablePdf({
         title: 'ISKOLEND Borrow / Return Report',
         subtitle: <?php echo json_encode($status ? 'Status: ' . $status : 'All records', JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP); ?>,
-        columns: ['Student', 'Program / Year', 'Item', 'Qty', 'Borrowed', 'Due date', 'Returned', 'Condition', 'Days late', 'Status'],
+        columns: ['Student', 'Class', 'Item', 'Qty', 'Borrowed', 'Due date', 'Returned', 'Condition', 'Days late', 'Status'],
         rows: <?php echo json_encode($rows, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE); ?>,
         filename: 'iskolend-report.pdf',
         orientation: 'portrait',

@@ -50,7 +50,7 @@ if (get_active_blacklist($pdo, $student_no) !== null) {
 try {
     $pdo->beginTransaction();
 
-    $student_query = $pdo->prepare('SELECT student_no, full_name, program, year_level FROM students WHERE student_no = ? FOR UPDATE');
+    $student_query = $pdo->prepare('SELECT student_no, full_name, program, year_level, section FROM students WHERE student_no = ? FOR UPDATE');
     $student_query->execute([$student_no]);
     $student = $student_query->fetch();
     if ($student === false) {
@@ -136,13 +136,13 @@ try {
     $due_date = $now->format('Y-m-d');
     $insert = $pdo->prepare(
         "INSERT INTO iskolend_borrow
-            (student_no, full_name, program, year_level, item_id, item_name,
+            (student_no, full_name, program, year_level, section, item_id, item_name,
              qty_borrowed, quantity, due_date, status)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Borrowed')"
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Borrowed')"
     );
     $insert->execute([
         $student['student_no'], $student['full_name'], $student['program'], $student['year_level'],
-        $item_id, $item['item_name'], $quantity, $quantity, $due_date,
+        $student['section'], $item_id, $item['item_name'], $quantity, $quantity, $due_date,
     ]);
 
     $stock_update = $pdo->prepare(

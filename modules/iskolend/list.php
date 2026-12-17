@@ -50,10 +50,11 @@ if (($_GET['action'] ?? '') === 'records') {
     $conditions = [];
     $parameters = [];
     if ($search !== '') {
-        $conditions[] = '(b.student_no LIKE ? OR b.full_name LIKE ?)';
+        $conditions[] = "(b.student_no LIKE ? OR b.full_name LIKE ? OR b.program LIKE ?
+            OR b.year_level LIKE ? OR COALESCE(NULLIF(b.section, ''), s.section, '') LIKE ?
+            OR CONCAT(b.program, ' ', b.year_level, '-', COALESCE(NULLIF(b.section, ''), s.section, '')) LIKE ?)";
         $pattern = '%' . $search . '%';
-        $parameters[] = $pattern;
-        $parameters[] = $pattern;
+        array_push($parameters, $pattern, $pattern, $pattern, $pattern, $pattern, $pattern);
     }
     if ($from !== '') {
         $conditions[] = 'b.date_borrowed >= ?';
@@ -85,7 +86,7 @@ if (($_GET['action'] ?? '') === 'records') {
 
         $not_returned_query = $pdo->prepare(
             "SELECT b.student_no, b.full_name, b.program, b.year_level,
-                    COALESCE(s.section, '') AS section,
+                    COALESCE(NULLIF(b.section, ''), s.section, '') AS section,
                     COALESCE(s.contact_number, '') AS contact_number,
                     b.item_name, b.date_borrowed, b.due_date,
                     {$days_late_expression} AS days_late
@@ -96,6 +97,14 @@ if (($_GET['action'] ?? '') === 'records') {
         );
         $not_returned_query->execute();
         $not_returned = $not_returned_query->fetchAll();
+        foreach ($not_returned as &$late_record) {
+            $late_record['class_label'] = format_student_class(
+                (string)$late_record['program'],
+                (string)$late_record['year_level'],
+                (string)$late_record['section']
+            );
+        }
+        unset($late_record);
         $deadline = get_iskolend_return_deadline($pdo);
         foreach ($not_returned as &$late_record) {
             $late_record['days_late'] = (int)$late_record['days_late'];
@@ -118,7 +127,7 @@ if (($_GET['action'] ?? '') === 'records') {
 
         $query = $pdo->prepare(
             "SELECT b.student_no, b.full_name, b.program, b.year_level,
-                    COALESCE(s.section, '') AS section, b.item_name,
+                    COALESCE(NULLIF(b.section, ''), s.section, '') AS section, b.item_name,
                     COALESCE(b.quantity, b.qty_borrowed, 1) AS quantity,
                     b.date_borrowed, b.due_date, b.date_returned,
                     b.condition_on_return, {$status_expression} AS record_status,
@@ -146,6 +155,11 @@ if (($_GET['action'] ?? '') === 'records') {
             $record['days_late'] = (int)$record['days_late'];
             $record['overdue'] = (bool)$record['overdue'];
             $record['returned_late'] = (bool)$record['returned_late'];
+            $record['class_label'] = format_student_class(
+                (string)$record['program'],
+                (string)$record['year_level'],
+                (string)$record['section']
+            );
         }
         unset($record);
     } catch (PDOException $exception) {
@@ -328,8 +342,8 @@ include __DIR__ . '/../../includes/header.php';
   <section class="card fade-in-up">
     <form id="recordsFilters" class="iskolend-record-filters">
       <div class="iskolend-record-search">
-        <label for="recordsSearch" class="form-label">Student number or name</label>
-        <input class="form-control" type="search" id="recordsSearch" placeholder="Search student number or name" maxlength="200">
+        <label for="recordsSearch" class="form-label">Student or class</label>
+        <input class="form-control" type="search" id="recordsSearch" placeholder="Search name, number, or class (e.g. BSIT 4-1)" maxlength="200">
       </div>
       <div>
         <label for="recordsStatus" class="form-label">Status</label>
@@ -363,12 +377,12 @@ include __DIR__ . '/../../includes/header.php';
       <table class="table table-hover align-middle iskolend-record-table">
         <thead>
           <tr>
-            <th>Student number</th><th>Name</th><th>Program</th><th>Year and section</th>
+            <th>Student number</th><th>Name</th><th>Class</th>
             <th>Item</th><th>Quantity</th><th>Date borrowed</th><th>Due date</th>
             <th>Date returned</th><th>Condition</th><th>Days late</th><th>Status</th><th>Action</th>
           </tr>
         </thead>
-        <tbody id="recordsBody"><tr><td colspan="13" class="iskolend-record-state">Loading records…</td></tr></tbody>
+        <tbody id="recordsBody"><tr><td colspan="12" class="iskolend-record-state">Loading records…</td></tr></tbody>
       </table>
     </div>
     <div class="iskolend-record-pagination">
@@ -388,7 +402,7 @@ include __DIR__ . '/../../includes/header.php';
     <div class="iskolend-not-returned-empty" id="notReturnedEmptyMessage" hidden>Everything borrowed has been returned.</div>
     <div class="iskolend-not-returned-table-wrap">
       <table class="table align-middle iskolend-not-returned-table">
-        <thead><tr><th>Student number</th><th>Name</th><th>Program and year/section</th><th>Contact number</th><th>Item</th><th>Date borrowed</th><th>How late</th></tr></thead>
+        <thead><tr><th>Student number</th><th>Name</th><th>Class</th><th>Contact number</th><th>Item</th><th>Date borrowed</th><th>How late</th></tr></thead>
         <tbody id="notReturnedBody"><tr><td colspan="7" class="iskolend-record-state">Loading overdue items…</td></tr></tbody>
       </table>
     </div>
@@ -459,7 +473,7 @@ document.addEventListener('DOMContentLoaded', function () {
     if (!records.length) {
       var emptyRow = document.createElement('tr');
       var emptyCell = appendCell(emptyRow, 'No borrowing records match these filters.');
-      emptyCell.colSpan = 13;
+      emptyCell.colSpan = 12;
       emptyCell.className = 'iskolend-record-state';
       body.appendChild(emptyRow);
       return;
@@ -469,8 +483,7 @@ document.addEventListener('DOMContentLoaded', function () {
       if (record.overdue) row.className = 'iskolend-overdue-row';
       appendCell(row, record.student_no);
       appendCell(row, record.full_name);
-      appendCell(row, record.program);
-      appendCell(row, [record.year_level, record.section].filter(Boolean).join(' / '));
+      appendCell(row, record.class_label);
       appendCell(row, record.item_name);
       appendCell(row, record.quantity);
       appendCell(row, formatDate(record.date_borrowed, true));
@@ -526,8 +539,8 @@ document.addEventListener('DOMContentLoaded', function () {
       studentNumber.classList.add('is-nowrap');
       var name = appendCell(row, record.full_name);
       name.dataset.label = 'Name';
-      var program = appendCell(row, [record.program, [record.year_level, record.section].filter(Boolean).join('-')].filter(Boolean).join(' · '));
-      program.dataset.label = 'Program and year/section';
+      var studentClass = appendCell(row, record.class_label);
+      studentClass.dataset.label = 'Class';
       var contact = appendCell(row, record.contact_number);
       contact.dataset.label = 'Contact number';
       var item = appendCell(row, record.item_name);
@@ -545,7 +558,7 @@ document.addEventListener('DOMContentLoaded', function () {
     body.replaceChildren();
     var row = document.createElement('tr');
     var cell = appendCell(row, error.message || 'Unable to load borrowing records.');
-    cell.colSpan = 13;
+    cell.colSpan = 12;
     cell.className = 'iskolend-record-state is-error';
     body.appendChild(row);
     if (userAction) window.notify.error('Records could not be loaded', error.message || 'Unable to load borrowing records.');
@@ -553,7 +566,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
   function loadRecords(userAction) {
     var requestNumber = ++latestRequest;
-    body.innerHTML = '<tr><td colspan="13" class="iskolend-record-state">Loading records…</td></tr>';
+    body.innerHTML = '<tr><td colspan="12" class="iskolend-record-state">Loading records…</td></tr>';
     return fetch(filteredUrl(false)).then(function (response) {
       return response.json().then(function (payload) {
         if (!response.ok) throw new Error(payload.error || 'Unable to load borrowing records.');
@@ -633,8 +646,7 @@ document.addEventListener('DOMContentLoaded', function () {
         return [
           record.student_no,
           record.full_name,
-          record.program,
-          [record.year_level, record.section].filter(Boolean).join(' / '),
+          record.class_label,
           record.item_name,
           String(record.quantity),
           formatDate(record.date_borrowed, true),
@@ -652,23 +664,22 @@ document.addEventListener('DOMContentLoaded', function () {
           ' · Borrowed: ' + (document.getElementById('recordsFrom').value || 'Any date') +
           ' to ' + (document.getElementById('recordsTo').value || 'Any date'),
         columns: [
-          'Student number', 'Name', 'Program', 'Year and section', 'Item', 'Quantity',
+          'Student number', 'Name', 'Class', 'Item', 'Quantity',
           'Date borrowed', 'Due date', 'Date returned', 'Condition', 'Days late', 'Status'
         ],
         rows: rows,
         columnStyles: {
           0: { cellWidth: 23 },
           1: { cellWidth: 30 },
-          2: { cellWidth: 19 },
-          3: { cellWidth: 20 },
-          4: { cellWidth: 27 },
-          5: { cellWidth: 12 },
-          6: { cellWidth: 27 },
-          7: { cellWidth: 25 },
-          8: { cellWidth: 27 },
-          9: { cellWidth: 18 },
-          10: { cellWidth: 14 },
-          11: { cellWidth: 18 }
+          2: { cellWidth: 22 },
+          3: { cellWidth: 27 },
+          4: { cellWidth: 12 },
+          5: { cellWidth: 27 },
+          6: { cellWidth: 25 },
+          7: { cellWidth: 27 },
+          8: { cellWidth: 18 },
+          9: { cellWidth: 14 },
+          10: { cellWidth: 18 }
         },
         horizontalPageBreak: true,
         horizontalPageBreakRepeat: [0, 1],
@@ -702,11 +713,10 @@ document.addEventListener('DOMContentLoaded', function () {
     window.exportTablePdf({
       title: 'ISKOLEND Not Yet Returned Items',
       subtitle: 'Overdue items as of ' + new Date().toLocaleString(),
-      columns: ['Student number', 'Name', 'Program', 'Year and section', 'Contact number', 'Item', 'Date borrowed', 'How late'],
+      columns: ['Student number', 'Name', 'Class', 'Contact number', 'Item', 'Date borrowed', 'How late'],
       rows: notReturnedRecords.map(function (record) {
         return [
-          record.student_no, record.full_name, record.program,
-          [record.year_level, record.section].filter(Boolean).join(' / '),
+          record.student_no, record.full_name, record.class_label,
           record.contact_number, record.item_name, formatDate(record.date_borrowed, true), record.lateness
         ];
       }),
@@ -715,10 +725,10 @@ document.addEventListener('DOMContentLoaded', function () {
       columnStyles: {
         0: { cellWidth: 22 },
         1: { cellWidth: 28 },
-        2: { cellWidth: 30 },
-        3: { cellWidth: 23 },
-        4: { cellWidth: 35 },
-        5: { cellWidth: 29 },
+        2: { cellWidth: 32 },
+        3: { cellWidth: 35 },
+        4: { cellWidth: 29 },
+        5: { cellWidth: 23 },
         6: { cellWidth: 23 }
       }
     }).catch(function (error) {

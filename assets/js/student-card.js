@@ -1,6 +1,28 @@
 (function (global) {
   'use strict';
 
+  function normalizeStudentProgram(program) {
+    return String(program || '').trim().toLocaleUpperCase()
+      .replace(/\s*-\s*/g, ' - ').replace(/\s+/g, ' ').trim();
+  }
+
+  function isValidStudentProgram(program) {
+    var normalized = normalizeStudentProgram(program);
+    return normalized.length > 0 && normalized.length <= 20 &&
+      /^[A-Z0-9]+(?: [A-Z0-9]+| - [A-Z0-9]+)*$/.test(normalized);
+  }
+
+  function formatStudentClass(program, yearLevel, section) {
+    var normalizedProgram = normalizeStudentProgram(program);
+    var normalizedYear = String(yearLevel || '').trim().replace(/^(?:year\s*)?([1-5])(?:st|nd|rd|th)?$/i, '$1');
+    var normalizedSection = String(section || '').trim()
+      .replace(/^section\s+/i, '').toLocaleUpperCase();
+    var yearSection = normalizedYear
+      ? normalizedYear + (normalizedSection ? '-' + normalizedSection : '')
+      : '';
+    return [normalizedProgram, yearSection].filter(Boolean).join(' ');
+  }
+
   function showStudentCard(student) {
     var container = document.getElementById('studentInfo');
     if (!container) return;
@@ -16,9 +38,9 @@
 
     [
       ['Student Number', student.student_no],
-      ['Program', student.program || student.course],
-      ['Year', student.year_level],
-      ['Section', student.section]
+      ['Class', student.student_class || formatStudentClass(
+        student.program || student.course, student.year_level, student.section
+      )]
     ].forEach(function (field) {
       var line = document.createElement('div');
       line.textContent = field[0] + ': ' + (field[1] || '—');
@@ -92,4 +114,7 @@
 
   global.showStudentCard = showStudentCard;
   global.showBlacklistAlert = showBlacklistAlert;
+  global.normalizeStudentProgram = normalizeStudentProgram;
+  global.isValidStudentProgram = isValidStudentProgram;
+  global.formatStudentClass = formatStudentClass;
 }(window));

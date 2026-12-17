@@ -49,9 +49,11 @@ while ($row = $result->fetch_assoc()) {
         date('M d, Y g:i A', strtotime($row['date_time'])),
         $row['student_no'],
         $row['full_name'],
-        $row['program'],
-        $row['year_level'],
-        $row['section'] ?? '',
+        format_student_class(
+            (string)$row['program'],
+            (string)$row['year_level'],
+            (string)($row['section'] ?? '')
+        ),
         $row['is_colored'] ? 'Colored' : 'B&W',
         $row['own_paper'] ? 'Brought own' : 'CSC paper',
         'PHP ' . number_format((float)$row['amount_paid'], 2),
@@ -78,7 +80,7 @@ $date_range = ($from !== '' ? 'From ' . date('M d, Y', strtotime($from)) : 'All 
       window.exportTablePdf({
         title: 'Printan ng Bayan Transaction Ledger',
         subtitle: <?php echo json_encode($date_range, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP); ?>,
-        columns: ['Date / Time', 'Student No.', 'Name', 'Program', 'Year', 'Section', 'Color', 'Own Paper', 'Amount'],
+        columns: ['Date / Time', 'Student No.', 'Name', 'Class', 'Color', 'Own Paper', 'Amount'],
         rows: <?php echo json_encode($rows, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE); ?>,
         filename: 'printan-ledger.pdf',
         orientation: 'portrait',

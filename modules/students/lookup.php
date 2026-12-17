@@ -30,6 +30,11 @@ if (!is_valid_student_number($student_no)) {
             'program' => $row['program'],
             'year_level' => $row['year_level'],
             'section' => $row['section'] ?? '',
+            'student_class' => format_student_class(
+                (string)$row['program'],
+                (string)$row['year_level'],
+                (string)($row['section'] ?? '')
+            ),
             'borrowed_units' => $borrowed_units,
             'limit' => $limit,
             'remaining' => max(0, $limit - $borrowed_units),

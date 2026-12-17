@@ -1,11 +1,18 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ChangeEvent, FormEvent, KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { RealtimeChannel } from "@supabase/supabase-js";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import Swal from "sweetalert2";
-import { canonicalProgram, canonicalYearSection, yearSectionLabel } from "@/lib/academic-sections";
+import {
+  canonicalProgram,
+  canonicalYearSection,
+  isValidProgramSection,
+  PROGRAM_OPTIONS,
+  YEAR_SECTIONS_BY_PROGRAM,
+  yearSectionLabel
+} from "@/lib/academic-sections";
 import CouncilLogo from "@/components/council-logo";
 import LoadingIndicator from "@/components/loading-indicator";
 import { createSupabaseBrowserClient } from "@/lib/supabase/browser";
@@ -28,6 +35,36 @@ type GateResult = {
   time_in: string | null;
   reason: string | null;
 };
+
+type ManualRegistrationResult = {
+  status: "success" | "already_exists";
+  student_number: string;
+  full_name: string;
+  program: string;
+  year_section: string;
+  time_in: string | null;
+};
+
+function isManualRegistrationResult(value: unknown): value is ManualRegistrationResult {
+  if (typeof value !== "object" || value === null) return false;
+  const result = value as Record<string, unknown>;
+  return ["success", "already_exists"].includes(String(result.status))
+    && ["student_number", "full_name", "program", "year_section"]
+      .every((field) => typeof result[field] === "string")
+    && (result.time_in === null || typeof result.time_in === "string");
+}
+
+function getErrorMessage(error: unknown, fallback: string): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error !== "object" || error === null || !("message" in error)) return fallback;
+
+  const message = error.message;
+  if (typeof message !== "string" || !message.trim()) return fallback;
+
+  const details = "details" in error && typeof error.details === "string" ? error.details.trim() : "";
+  const hint = "hint" in error && typeof error.hint === "string" ? error.hint.trim() : "";
+  return [message.trim(), details, hint].filter(Boolean).join(" ");
+}
 
 function isAttendanceLog(value: unknown): value is AttendanceLog {
   if (typeof value !== "object" || value === null) return false;
@@ -54,6 +91,27 @@ function formatTime(value: string) {
   }).format(new Date(value));
 }
 
+function formatStudentNumber(value: string) {
+  const compact = value.replace(/-/g, "");
+  const match = compact.match(/^(\d{0,9})(B(?:N\d?)?)?$/i);
+  if (!match) return value;
+
+  const digits = match[1];
+  const suffix = (match[2] ?? "").toUpperCase();
+  const formattedDigits = digits.length > 4
+    ? `${digits.slice(0, 4)}-${digits.slice(4)}`
+    : digits;
+
+  if (suffix) {
+    if (suffix === "B") return `${formattedDigits}-B`;
+    if (suffix === "BN") return `${formattedDigits}-BN-`;
+    return `${formattedDigits}-BN-${suffix.slice(2)}`;
+  }
+  return digits.length === 4 || digits.length === 9
+    ? `${formattedDigits}-`
+    : formattedDigits;
+}
+
 function getSectionLabel(log: Pick<AttendanceLog, "program" | "year_section">) {
   const program = canonicalProgram(log.program) ?? log.program.trim();
   const section = canonicalYearSection(log.year_section) ?? log.year_section.trim();
@@ -73,8 +131,46 @@ export default function GateAttendance() {
   const [isLoadingLogs, setIsLoadingLogs] = useState(true);
   const [isAdmin, setIsAdmin] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isManualSubmitting, setIsManualSubmitting] = useState(false);
+  const [showManualForm, setShowManualForm] = useState(false);
+  const [manualStudentNumber, setManualStudentNumber] = useState("");
+  const [manualFullName, setManualFullName] = useState("");
+  const [manualProgram, setManualProgram] = useState("");
+  const [manualYearSection, setManualYearSection] = useState("");
   const [isSigningOut, setIsSigningOut] = useState(false);
   const [boardError, setBoardError] = useState("");
+  const manualCanonicalProgram = canonicalProgram(manualProgram);
+
+  function handleStudentNumberChange(event: ChangeEvent<HTMLInputElement>) {
+    const input = event.currentTarget;
+    const caretPosition = input.selectionStart ?? input.value.length;
+    const formatted = formatStudentNumber(input.value);
+    setStudentNumber(formatted);
+
+    const formattedCaret = formatStudentNumber(input.value.slice(0, caretPosition)).length;
+    requestAnimationFrame(() => input.setSelectionRange(formattedCaret, formattedCaret));
+  }
+
+  function handleStudentNumberKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+    const input = event.currentTarget;
+    const caretPosition = input.selectionStart;
+    if (caretPosition === null || caretPosition !== input.selectionEnd) return;
+
+    let deletePosition = -1;
+    if (event.key === "Backspace" && input.value[caretPosition - 1] === "-") {
+      deletePosition = caretPosition - 2;
+    } else if (event.key === "Delete" && input.value[caretPosition] === "-") {
+      deletePosition = caretPosition + 1;
+    }
+
+    if (deletePosition < 0 || deletePosition >= input.value.length) return;
+    event.preventDefault();
+    const nextValue = input.value.slice(0, deletePosition) + input.value.slice(deletePosition + 1);
+    const formatted = formatStudentNumber(nextValue);
+    const formattedCaret = formatStudentNumber(nextValue.slice(0, deletePosition)).length;
+    setStudentNumber(formatted);
+    requestAnimationFrame(() => input.setSelectionRange(formattedCaret, formattedCaret));
+  }
 
   const refreshLogs = useCallback(async () => {
     if (!supabase) return;
@@ -197,20 +293,90 @@ export default function GateAttendance() {
           confirmButtonText: "Close"
         });
       } else {
-        await Swal.fire({
+        const choice = await Swal.fire({
           icon: "error",
           title: "Student not found",
-          text: "No student matches this number. Register the student in the admin area before checking them in.",
-          confirmButtonText: "Close"
+          text: "No student matches this number. You can add their details here and record their attendance.",
+          showCancelButton: true,
+          confirmButtonText: "Add student & check in",
+          cancelButtonText: "Close"
         });
+        if (choice.isConfirmed) {
+          setManualStudentNumber(number);
+          setManualFullName("");
+          setManualProgram("");
+          setManualYearSection("");
+          setShowManualForm(true);
+        }
       }
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Unexpected attendance error.";
+      const message = getErrorMessage(error, "Unexpected attendance error.");
       setBoardError(message);
       await Swal.fire({ icon: "error", title: "Could not record entry", text: message });
     } finally {
       setStudentNumber("");
       setIsSubmitting(false);
+      inputRef.current?.focus();
+    }
+  }
+
+  async function handleManualRegistration(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const number = manualStudentNumber.trim();
+    const fullName = manualFullName.trim();
+    if (!number || !fullName || !isValidProgramSection(manualProgram, manualYearSection) || isManualSubmitting) return;
+
+    if (!supabase) {
+      setBoardError("Supabase is not configured. Add the public Supabase URL and anon key to .env.local.");
+      return;
+    }
+
+    setIsManualSubmitting(true);
+    try {
+      const { data, error } = await supabase.rpc("register_and_log_gate_attendance", {
+        p_student_number: number,
+        p_full_name: fullName,
+        p_program: manualProgram,
+        p_year_section: manualYearSection
+      });
+      if (error) throw error;
+
+      const result: unknown = Array.isArray(data) ? data[0] : data;
+      if (!isManualRegistrationResult(result)) {
+        throw new Error("The manual attendance service returned an invalid result.");
+      }
+
+      if (result.status === "already_exists") {
+        setShowManualForm(false);
+        setStudentNumber(number);
+        await Swal.fire({
+          icon: "warning",
+          title: "Student number already exists",
+          text: "This student was added by another desk or already exists. Scan/check in the number again to verify eligibility.",
+          confirmButtonText: "Continue"
+        });
+        return;
+      }
+
+      setShowManualForm(false);
+      setManualFullName("");
+      setManualProgram("");
+      setManualYearSection("");
+      await refreshLogs();
+      await Swal.fire({
+        icon: "success",
+        title: "Student added and checked in",
+        text: `${result.full_name} · ${result.program} ${result.year_section}`,
+        timer: 2000,
+        timerProgressBar: true,
+        showConfirmButton: false
+      });
+    } catch (error) {
+      const message = getErrorMessage(error, "Unexpected manual registration error.");
+      setBoardError(message);
+      await Swal.fire({ icon: "error", title: "Could not add student", text: message });
+    } finally {
+      setIsManualSubmitting(false);
       inputRef.current?.focus();
     }
   }
@@ -251,7 +417,7 @@ export default function GateAttendance() {
       <section className="scanner-panel card" aria-labelledby="scan-heading">
         <div className="scanner-kicker">GATE CHECK-IN</div>
         <h2 id="scan-heading">Scan student ID</h2>
-        <p className="scanner-hint">Scan the barcode or enter the student number, then press Enter.</p>
+        <p className="scanner-hint">Scan the barcode or type the student number. Hyphens and “BN” capitalization are added automatically.</p>
         <form className="scanner-form" onSubmit={handleSubmit}>
           <label className="visually-hidden" htmlFor="student-number">Student number</label>
           <input
@@ -260,11 +426,12 @@ export default function GateAttendance() {
             className="form-control scan-input"
             type="text"
             autoComplete="off"
-            autoCapitalize="off"
+            autoCapitalize="characters"
             spellCheck={false}
-            placeholder="STUDENT NUMBER"
+            placeholder="2000-00000-BN-0"
             value={studentNumber}
-            onChange={(event) => setStudentNumber(event.target.value)}
+            onChange={handleStudentNumberChange}
+            onKeyDown={handleStudentNumberKeyDown}
             disabled={isSubmitting}
           />
           <button className="btn btn-primary scan-button" type="submit" disabled={isSubmitting || !studentNumber.trim()}>
@@ -272,6 +439,84 @@ export default function GateAttendance() {
           </button>
         </form>
         {!supabase && <div className="setup-notice">Add Supabase credentials to <code>.env.local</code> to enable check-in.</div>}
+        {showManualForm && (
+          <div className="manual-registration">
+            <div className="manual-registration-heading">
+              <div>
+                <div className="eyebrow">QUICK REGISTRATION</div>
+                <h3>Add student and record attendance</h3>
+              </div>
+              <button
+                className="text-button"
+                type="button"
+                onClick={() => setShowManualForm(false)}
+                disabled={isManualSubmitting}
+              >
+                Cancel
+              </button>
+            </div>
+            <p className="manual-registration-hint">The student record and time-in will be saved together.</p>
+            <form className="manual-registration-form" onSubmit={handleManualRegistration}>
+              <label className="form-field">Student number
+                <input
+                  className="form-control"
+                  type="text"
+                  autoComplete="off"
+                  value={manualStudentNumber}
+                  onChange={(event) => setManualStudentNumber(event.target.value)}
+                  required
+                  disabled={isManualSubmitting}
+                />
+              </label>
+              <label className="form-field">Full name
+                <input
+                  className="form-control"
+                  type="text"
+                  autoComplete="name"
+                  value={manualFullName}
+                  onChange={(event) => setManualFullName(event.target.value)}
+                  required
+                  disabled={isManualSubmitting}
+                />
+              </label>
+              <label className="form-field">Program
+                <select
+                  className="form-select"
+                  value={manualProgram}
+                  onChange={(event) => {
+                    setManualProgram(event.target.value);
+                    setManualYearSection("");
+                  }}
+                  required
+                  disabled={isManualSubmitting}
+                >
+                  <option value="" disabled>Select program</option>
+                  {PROGRAM_OPTIONS.map((program) => <option value={program} key={program}>{program}</option>)}
+                </select>
+              </label>
+              <label className="form-field">Year-section
+                <select
+                  className="form-select"
+                  value={manualYearSection}
+                  onChange={(event) => setManualYearSection(event.target.value)}
+                  required
+                  disabled={isManualSubmitting || !manualProgram}
+                >
+                  <option value="" disabled>Select block</option>
+                  {(manualCanonicalProgram ? YEAR_SECTIONS_BY_PROGRAM[manualCanonicalProgram] : [])
+                    .map((section) => (
+                      <option value={section} key={section}>{yearSectionLabel(section)}</option>
+                    ))}
+                </select>
+              </label>
+              <div className="manual-registration-actions">
+                <button className="btn btn-primary scan-button" type="submit" disabled={isManualSubmitting}>
+                  {isManualSubmitting ? <LoadingIndicator label="Saving" compact /> : "Add & check in"}
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
       </section>
 
       <section className="board-heading" aria-live="polite">

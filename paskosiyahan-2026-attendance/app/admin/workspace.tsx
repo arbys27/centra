@@ -804,7 +804,7 @@ function AttendanceManager() {
           ))}
         </div>
       )}
-      <p className="admin-help">Each form uses the official CSC header/footer artwork and includes a signature column.</p>
+      <p className="admin-help">Each form uses the official CSC header/footer artwork and lists student attendance details.</p>
     </div>
   );
 }
