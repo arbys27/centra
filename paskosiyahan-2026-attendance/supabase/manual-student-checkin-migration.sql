@@ -38,13 +38,13 @@ begin
   case p_program
     when 'BEED' then valid_sections := array['1-1', '2-1', '3-1', '4-1'];
     when 'BSBA' then valid_sections := array['4-1', '4-2'];
-    when 'BSBA-HRM' then valid_sections := array['1-1', '1-2', '2-1', '2-2', '3-1', '3-2'];
+    when 'BSBA-HRM' then valid_sections := array['1-1', '1-2', '2-1', '2-2', '3-1', '3-2', '4-1', '4-2'];
     when 'BSCPE' then valid_sections := array['1-1', '1-2', '1-3', '2-1', '2-2', '2-3', '3-1', '4-1'];
     when 'BSEDEN' then valid_sections := array['1-1', '1-2', '2-1', '3-1', '4-1'];
     when 'BSEDSS' then valid_sections := array['1-1', '3-1', '4-1'];
     when 'BSIE' then valid_sections := array['1-1', '2-1', '3-1', '4-1'];
     when 'BSIT' then valid_sections := array['1-1', '1-2', '1-3', '2-1', '2-2', '2-3', '3-1', '3-2', '4-1'];
-    when 'BSPSYCH' then valid_sections := array['1-1', '1-2', '2-1', '2-2', '3-1', '4-1'];
+    when 'BSPSYCH' then valid_sections := array['1-1', '1-2', '2-1', '2-2', '3-1', '3-2', '4-1'];
     when 'DCPET' then valid_sections := array['1-1', '2-1', '3-1', '1-3', '2-3'];
     when 'DIT' then valid_sections := array['1-1', '2-1', '3-1', '1-3', '2-3'];
     else raise exception 'Choose a valid program.';
