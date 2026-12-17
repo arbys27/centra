@@ -69,9 +69,20 @@ function splitProgramSection(value: string): { program: string; year_section: st
 }
 
 function getProgramAndSection(row: CsvRow): { program: string; year_section: string } {
-  let program = csvValue(row, (header) => ["program", "course", "degreeprogram"].includes(header));
-  let yearSection = csvValue(row, (header) => ["yearsection", "section", "block", "yearandsection"].includes(header));
-  const combined = csvValue(row, (header) => ["programyearsection", "programsection", "programyear", "courseyearsection"].includes(header));
+  let program = csvValue(row, (header) =>
+    ["program", "course", "degreeprogram"].includes(header)
+    || header.endsWith("program")
+    || header.endsWith("course")
+  );
+  let yearSection = csvValue(row, (header) =>
+    ["yearsection", "section", "block", "yearandsection"].includes(header)
+    || (header.includes("year") && header.includes("section"))
+  );
+  const combined = csvValue(row, (header) =>
+    ["programyearsection", "programsection", "programyear", "courseyearsection"].includes(header)
+    || ((header.includes("program") || header.includes("course"))
+      && (header.includes("section") || header.includes("block")))
+  );
 
   if ((!program || !yearSection) && combined) {
     const parsed = splitProgramSection(combined);
@@ -79,10 +90,21 @@ function getProgramAndSection(row: CsvRow): { program: string; year_section: str
     yearSection ||= parsed.year_section;
   }
 
-  if (program && !yearSection) {
+  if (program && (!yearSection || !canonicalYearSection(yearSection))) {
     const parsed = splitProgramSection(program);
-    program = parsed.program;
-    yearSection ||= parsed.year_section;
+    program = parsed.program || canonicalProgram(program) || "";
+    if (!canonicalYearSection(yearSection)) yearSection = parsed.year_section || yearSection;
+  }
+
+  if (!program || !canonicalYearSection(yearSection)) {
+    for (const value of Object.values(row)) {
+      const parsed = splitProgramSection(value);
+      if (parsed.program && parsed.year_section && isValidProgramSection(parsed.program, parsed.year_section)) {
+        program ||= parsed.program;
+        if (!canonicalYearSection(yearSection)) yearSection = parsed.year_section;
+        break;
+      }
+    }
   }
 
   return {
